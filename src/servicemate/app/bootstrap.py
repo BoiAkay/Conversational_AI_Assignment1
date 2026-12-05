@@ -11,6 +11,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from servicemate.agent.base import AgentConfig
@@ -42,6 +43,7 @@ from servicemate.testing.fakes import (
     InMemoryStateStore,
     ScriptItem,
 )
+from servicemate.tools.grooming import SqliteToolRegistry
 from servicemate.tools.registry import ToolRegistry
 
 
@@ -181,15 +183,25 @@ def build_dev_app(
     persona_path: str | None = None,
     llm: LLMClient | None = None,
     backend: FakeBackend | None = None,
+    db_path: str | Path | None = None,
     sleep: Any = time.sleep,
 ) -> App:
-    """Real model, fake tools, in-memory stores: lets M1 and the team try the agent before M2 and M3 land."""
+    """Real model, in-memory stores and log; fake tools, or the real SQLite tools when db_path is given."""
     counter = make_counter(settings.llm.tokenizer)
     clock = SessionClock(session_date, settings.session.start_time)
+    tools: ToolRegistry
+    if db_path is not None:
+        tools = SqliteToolRegistry(
+            db_path, clock, expiry_minutes=settings.confirmation.expiry_minutes
+        )
+    else:
+        tools = FakeToolRegistry(
+            backend, clock, expiry_minutes=settings.confirmation.expiry_minutes
+        )
     return assemble(
         settings,
         llm=llm or make_llm_client(settings, env, counter),
-        tools=FakeToolRegistry(backend, clock, expiry_minutes=settings.confirmation.expiry_minutes),
+        tools=tools,
         states=InMemoryStateStore(),
         memory=InMemoryMemoryStore(clock, counter),
         logger=ListLogger(),
@@ -215,12 +227,15 @@ def build_offline_app(
     verifier: ClaimVerifier | None = None,
     run_id: str = "offline",
     sleep: Any = lambda seconds: None,
+    tools: ToolRegistry | None = None,
 ) -> App:
-    """Everything fake: scripted model, in-memory tools, stores and log. No network, no files."""
+    """Scripted model and in-memory stores and log by default; tools may be any registry."""
     settings = settings or load_settings()
     clock = clock or FrozenClock(session_date, settings.session.start_time)
     counter = make_counter("heuristic")
-    tools = FakeToolRegistry(backend, clock, expiry_minutes=settings.confirmation.expiry_minutes)
+    tools = tools or FakeToolRegistry(
+        backend, clock, expiry_minutes=settings.confirmation.expiry_minutes
+    )
     return assemble(
         settings,
         llm=llm or FakeLLM(script, counter=counter),

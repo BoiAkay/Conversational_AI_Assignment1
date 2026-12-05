@@ -1,9 +1,14 @@
-"""Command line: python -m servicemate demo | chat | smoke | experiment | trace.
+"""Command line: python -m servicemate demo | chat | models | cases | smoke | experiment | trace.
 
 demo        runs the scripted offline demo (no network, no key).
 chat        talks to the assistant in the terminal; --fake-backend uses the fake tools and in-memory stores
-            with the real model (set the SERVICEMATE_LLM_* variables, see .env.example). Without the flag it
-            needs the real tools, state store, memory and logger of M2, M3 and M4.
+            with the real model (set the SERVICEMATE_LLM_* variables, see .env.example); --db FILE uses the
+            real SQLite tools (the file is created and seeded when missing). Without either flag it needs
+            the real tools, state store, memory and logger of M2, M3 and M4.
+models      list | download <id> | verify <id>: the local model files of configs/models.yaml (resumable,
+            sha256 checked).
+cases       list | run: the test cases of tests/cases. run plays them with the scripted model replies
+            (no network) or, with --live, with the real model; both against the real SQLite tools.
 smoke       checks a real model endpoint: connection, token usage, the 3,000-token cap, the JSON steps and
             one booking through the agent. The output never contains the key.
 experiment  compare: ReAct against the baseline (Task 3(c)); optimise: the optimisations off and on
@@ -18,9 +23,19 @@ import sys
 from collections.abc import Sequence
 
 from servicemate.app.bootstrap import MissingComponent, build_app, build_dev_app
-from servicemate.config import ConfigError, load_env_file, load_settings
+from servicemate.config import ConfigError, load_env_file, load_settings, make_llm_client
 from servicemate.demo import run_demo
+from servicemate.eval.cases import CATEGORIES, CaseError, load_cases
+from servicemate.eval.runner import format_report, run_cases
 from servicemate.experiments import run_experiment
+from servicemate.llm.tokens import make_counter
+from servicemate.models import (
+    DEFAULT_CATALOG,
+    HF_BASE,
+    DownloadError,
+    ModelCatalogError,
+    run_models,
+)
 from servicemate.observability.logger import ListLogger
 from servicemate.smoke import run_smoke
 from servicemate.trace import lifecycle, pick_turn, read_jsonl, to_markdown
@@ -51,6 +66,10 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="fake tools and in-memory stores with the real model",
     )
+    chat.add_argument(
+        "--db",
+        help="SQLite file for the real tools (created and seeded when missing); state and memory stay in memory",
+    )
 
     smoke = commands.add_parser("smoke", help="check a real model endpoint")
     smoke.add_argument("--config", default=DEFAULT_CONFIG)
@@ -77,6 +96,29 @@ def _parser() -> argparse.ArgumentParser:
         "--turns-per-session", type=float, default=6, help="for the monthly cost"
     )
 
+    models = commands.add_parser("models", help="local model files: list, download, verify")
+    models.add_argument("action", choices=("list", "download", "verify"))
+    models.add_argument("model", nargs="?", help="model id, see 'models list'")
+    models.add_argument("--catalog", default=DEFAULT_CATALOG)
+    models.add_argument("--dest", default="models", help="folder for the model files")
+    models.add_argument(
+        "--base-url", default=HF_BASE, help="download server (default Hugging Face)"
+    )
+
+    cases = commands.add_parser("cases", help="list or run the test cases of tests/cases")
+    cases.add_argument("action", choices=("list", "run"))
+    cases.add_argument("--dir", default="tests/cases", help="folder with the case files")
+    cases.add_argument("--category", choices=tuple(CATEGORIES))
+    cases.add_argument("--case", action="append", default=[], help="only this case id")
+    subset = cases.add_mutually_exclusive_group()
+    subset.add_argument("--dev", action="store_true", help="only the dev (tuning) cases")
+    subset.add_argument("--held-out", action="store_true", help="only the held-out cases")
+    cases.add_argument("--live", action="store_true", help="real model instead of the scripts")
+    cases.add_argument("--config", default=DEFAULT_CONFIG)
+    cases.add_argument(
+        "--env-file", default=".env", help="KEY=VALUE file; variables already set win"
+    )
+
     trace = commands.add_parser("trace", help="lifecycle of one request from a JSON-lines log")
     trace.add_argument("--log", required=True, help="JSON-lines log file")
     trace.add_argument("--session", help="session id (default: the turn with the most model calls)")
@@ -89,8 +131,11 @@ def _chat(args: argparse.Namespace) -> int:
     load_env_file(args.env_file)
     if args.agent:
         settings.agent.kind = args.agent
-    if args.fake_backend:
-        app = build_dev_app(settings, session_date=args.session_date)
+    if args.fake_backend and args.db:
+        print("Use either --fake-backend or --db, not both.", file=sys.stderr)
+        return 2
+    if args.fake_backend or args.db:
+        app = build_dev_app(settings, session_date=args.session_date, db_path=args.db)
     else:
         app = build_app(settings, session_date=args.session_date)  # raises MissingComponent for now
     print(
@@ -111,6 +156,32 @@ def _chat(args: argparse.Namespace) -> int:
         tokens = sum(c.get("prompt_tokens_api", 0) + c.get("completion_tokens", 0) for c in calls)
         print(f"Model calls: {len(calls)}, tokens used: {tokens}.")
     return 0
+
+
+def _cases(args: argparse.Namespace) -> int:
+    dev = True if args.dev else (False if args.held_out else None)
+    cases = load_cases(args.dir, category=args.category, dev=dev)
+    if args.case:
+        cases = [c for c in cases if c.id in set(args.case)]
+    if not cases:
+        print("servicemate: no case matches the filters", file=sys.stderr)
+        return 2
+    if args.action == "list":
+        for case in cases:
+            subset = "dev" if case.dev else "held-out"
+            print(f"{case.id:<4} {subset:<9} {case.turn_count:>2} turns  {case.title}")
+        print(f"{len(cases)} cases, {sum(c.dev for c in cases)} of them dev")
+        return 0
+    settings = load_settings(args.config)
+    llm_for = None
+    if args.live:
+        load_env_file(args.env_file)
+        client = make_llm_client(settings, None, make_counter(settings.llm.tokenizer))
+        llm_for = lambda case: client  # noqa: E731
+    results = run_cases(cases, settings=settings, llm_for=llm_for)
+    for line in format_report(results):
+        print(line)
+    return 0 if all(r.passed for r in results) else 1
 
 
 def _trace(args: argparse.Namespace) -> int:
@@ -171,6 +242,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 turns_per_session=args.turns_per_session,
             )
         except ConfigError as exc:
+            print(f"servicemate: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "models":
+        try:
+            return run_models(
+                args.action,
+                args.model,
+                catalog_path=args.catalog,
+                dest=args.dest,
+                base_url=args.base_url,
+            )
+        except (ModelCatalogError, DownloadError) as exc:
+            print(f"servicemate: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "cases":
+        try:
+            return _cases(args)
+        except (CaseError, ConfigError) as exc:
             print(f"servicemate: {exc}", file=sys.stderr)
             return 2
     if args.command == "trace":
