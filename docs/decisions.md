@@ -46,7 +46,7 @@ Dated, so the report can quote them. "Assumption" means we chose it without an o
 | T8 | The seed data is deterministic (random seed 2026) and synthetic; the test customers C-101 and C-102 start without bookings | Every run starts from a known state; no personal data |
 | T9 | Local models are four Q4_K_M GGUF files in `configs/models.yaml` with size and sha256; `python -m servicemate models` downloads them resumably and verifies the checksum, with the standard library only | The lab may be offline or interrupt a 5 GB download; a wrong file is never used |
 | T10 | Test cases are YAML files, one per category, with gold labels and an expected database end state. `python -m servicemate cases run` plays them against the real SQLite tools, offline with scripted model replies or live with a model | The same cases serve CI and the experiments; a wrong expectation fails loudly |
-| T11 | `build_dev_app(db_path=...)` and `chat --db FILE` use the real tools with in-memory state, memory and log | The team can try the real tools before M3 and M4 land |
+| T11 | `build_dev_app(db_path=...)` and `chat --db FILE` use the real tools; plain `chat` uses `data/grooming.db`, `data/state.db` and a log in `logs/dev/` | The same wiring serves the terminal, the cases and the final run |
 
 ## State, memory and budget (M3)
 
@@ -61,7 +61,24 @@ Dated, so the report can quote them. "Assumption" means we chose it without an o
 | S7 | The memory is cut before the history (step 2 before step 3) | A long pasted message must not make the assistant forget the open booking; facts can be asked again, a half-dropped turn cannot |
 | S8 | Short-term strategies behind one interface: S1 the last 3 turn pairs (default), S2 the last 2 pairs plus a rolling summary of at most 250 tokens refreshed every 2 turns, S3 the slots plus the last pair. The summary comes from the model (one call at temperature 0) or from the extractive summariser (no call); a failed or unusable model summary falls back to the extractive one | Task 4(b) compares the three; the extractive fallback keeps a turn from failing because of a summary |
 | S9 | The case format got what the memory and stress cases need: scripted memory proposals, `remember` and `book_series` set-up, `repeat` and `pad_tokens` for long runs and pasted messages, per-session `expected_memory` and `no_residue`, per-case `settings`, and gold checks on the prompt (size, words, cuts, number of facts). Every turn of every case also fails when a call exceeds the 3,000 cap | The F and G categories are then data like D and E, run offline in CI and live with a model |
-| S10 | Dev cases are D1, D5, D7, E1, E3, F1, F2, G1 and G2 so far; the remaining dev cases come with A, B and C (two each, 15 in total); the held-out cases stay out of every prompt tuning | The report can separate tuned from untouched cases |
+| S10 | The 15 dev cases are A1, A3, B1, B2, C1, C2, D1, D5, D7, E1, E3, F1, F2, G1 and G2; the other 28 are held out and stay out of every prompt tuning | The report can separate tuned from untouched cases |
+
+## Observability, checks and evaluation (M4)
+
+| # | Decision | Why |
+|---|---|---|
+| M1 | The log is append-only JSON lines, flushed per line, with `seq`, `ts_wall`, `ts_sim`, batch, commit and config hash on every line; `cases run --log` refuses an existing file | A run can be audited and never mixed with another |
+| M2 | Customer ids are written only as `sha256(salt:id)[:12]`; free text is redacted (e-mail, phone, card, address, PIN, ids, known names); `log.free_text: off` keeps only length and hash | Task 4(d): the log may leave the lab without personal details |
+| M3 | A manifest (`MANIFEST.sha256`, `run_manifest.json`) records the sha256 of logs and prompt files, the commit and `git_dirty`; `manifest verify` fails on any changed byte | Reported numbers can be traced to unchanged files |
+| M4 | `log check` is part of CI: schema, order, no raw id, no personal pattern | A schema or redaction regression fails the build |
+| M5 | The model states its understanding in the same JSON step (`intent`, `slots`, `missing`, `later`); 13 intents, 8 entity keys, unknown values are normalised or rejected by the validators | One call per step; the labels feed intent accuracy and slot F1 |
+| M6 | Validators check form and grounding (price, time, booking id in the reply must come from tools, the message or the proposal); a request that the tool layer will refuse is a warning, not a model defect | A refusal for a Sunday is an answer, not an error of the model |
+| M7 | The ladder has four rungs (repair, re-ask, plain-text rescue, safe reply) and each writes a `recovery` event; `checks.recovery_rungs` limits it | The experiment shows what each rung buys |
+| M8 | The claim guard is on by default; the experiments run it observe-only to measure false claims independently | The measured improvement is real, not built into the baseline |
+| M9 | A second ask in a message is kept as `later` and offered after the first change is confirmed ("Earlier you also asked ..."); several read-only asks in one message are answered in one agent step | Category B without losing a request or confirming two changes at once |
+| M10 | The scripted run is a regression test of the harness (43 of 43); quality numbers in the report come from the live final run only | A scripted model cannot show model quality |
+| M11 | The understanding probe has an oracle mode that must score 100% | It tests the harness separately from the model |
+| M12 | The plan, the case list and the metrics are fixed before the final run; dev cases are the only ones used to tune prompts | Held-out numbers stay honest |
 
 ## Engineering
 
@@ -74,9 +91,10 @@ Dated, so the report can quote them. "Assumption" means we chose it without an o
 
 ## Known limits
 
-* The JSON-lines logger is the work of M4; until it lands `python -m servicemate chat --db data/grooming.db
-  --state-db data/state.db` runs the real model against the real tools with the real state and memory stores and
-  an in-memory log (`--fake-backend` uses fake tools and in-memory stores too).
+* `--fake-backend` is kept for trying the real model with fake tools and in-memory stores; every other
+  mode writes the JSON-lines log of `docs/log_schema.md`.
+* No live model run is part of the repository yet: the numbers in `docs/evaluation.md` that name a
+  value come from the scripted run and the offline experiments only.
 * Token numbers from the heuristic counter are estimates; the report must use the provider-reported
   usage from the final run.
 * Test results must be reproduced in Prayogshala (screenshots of the final run) before submission.

@@ -19,7 +19,7 @@ python3 -m venv .venv
 PYTHONPATH=src .venv/bin/python -m servicemate demo # scripted offline demo, exit code 0
 ```
 
-`make setup`, `make test`, `make lint` and `make demo` do the same. After `pip install -e .` the
+`make setup`, `make test`, `make lint` and `make demo` do the same (the Makefile also has `cases`, `final-run`, `check-log`, `report-numbers`, `experiments` and `probe`). After `pip install -e .` the
 `PYTHONPATH=src` prefix is not needed.
 
 The demo books Bruno's full groom for Saturday 12 December 2026 (the simulated today is Monday 7
@@ -28,33 +28,38 @@ were used.
 
 ## Try the real model
 
-The tool database and the real tools (M2) and the state and memory stores (M3) are done. The log writer (M4)
-is wired in `app/bootstrap.py` when it lands. Until then the real model can be tried with the real SQLite tools
-and stores, or with fake tools:
+All four modules are in: the real tools and database (M2), the state and memory stores (M3), and the JSON-lines
+log with the checks and the evaluation (M4). Plain `chat` uses the real SQLite tools and stores and writes a log:
 
 ```bash
 cp .env.example .env          # then edit: SERVICEMATE_LLM_BASE_URL, SERVICEMATE_LLM_MODEL, SERVICEMATE_LLM_API_KEY
 .venv/bin/python -m pip install -e .
 python -m servicemate smoke   # about ten small calls: connection, tokens, JSON steps, one booking
-python -m servicemate chat --customer C-101 --session-date 2026-12-07 --db data/grooming.db --state-db data/state.db
+python -m servicemate chat --customer C-101 --session-date 2026-12-07   # data/grooming.db, data/state.db, logs/dev/chat_<batch>.jsonl
+python -m servicemate chat --customer C-101 --session-date 2026-12-07 --log logs/dev/my_chat.jsonl
 python -m servicemate chat --customer C-101 --session-date 2026-12-07 --fake-backend --agent baseline
 ```
 
 `--db FILE` uses the SQLite tools; the file is created and filled with the synthetic seed data when it does
 not exist (delete it to start again). `--state-db FILE` keeps the conversation state and the facts the customer
 agreed to in SQLite, so a second run with the same `--customer` continues the conversation and remembers (delete
-the file to forget everything). `--fake-backend` uses the in-memory fake tools. Without `--state-db`, state and
-memory stay in memory; the log stays in memory in every mode until M4 lands.
+the file to forget everything). `--fake-backend` uses the in-memory fake tools. With `--db` or `--state-db` alone,
+the other store stays in memory; `--log FILE` writes the audit log (`docs/log_schema.md`).
 `smoke` prints a table of checks (connection and key, token usage, the 3,000-token cap, the JSON step
 protocol, JSON mode, repeatability, rate-limit headers, and one booking through the agent with fake tools)
 and the model calls of that booking with their tokens. It never prints the key, so the output can be
 pasted into a chat or a report. Exit code 0 means no check failed; warnings are listed.
 
-The experiments of Tasks 3(c) and 5(b) and the lifecycle table of Task 1(d) use the same setup:
+The experiments of Tasks 2, 3, 5 and 6 and the lifecycle table of Task 1(d) use the same setup:
 
 ```bash
-python -m servicemate experiment compare    # ReAct against the plan-then-execute baseline, 3 repeats
-python -m servicemate experiment optimise   # fast path and tool pruning, off and on
+python -m servicemate experiment compare     # ReAct against the plan-then-execute baseline, 3 repeats
+python -m servicemate experiment optimise    # fast path and tool pruning, off and on
+python -m servicemate experiment verify      # claim guard observing against enforcing (--offline: no key)
+python -m servicemate experiment prompts     # prompt v1 and v2, with and without few-shot examples
+python -m servicemate experiment generation  # temperature and max tokens
+python -m servicemate experiment rungs       # what each rung of the recovery ladder buys
+python -m servicemate experiment recovery    # scripted bad outputs through the ladder, no key
 python -m servicemate trace --log logs/final_run.jsonl   # one request as Step | Output | tokens
 ```
 
@@ -87,8 +92,8 @@ python -m servicemate models verify llama-3.2-3b-instruct --dest models
 ## Test cases
 
 The test plan (roadmap, Appendix A) is stored as data in `tests/cases/`, one YAML file per category, with gold
-labels per turn and the expected end state of the database. Categories D (8 cases), E (5), F (8) and G (6) are
-in: 27 cases, 9 of them dev. A, B and C belong to M4. F covers memory over several sessions (consent, a changed
+labels per turn and the expected end state of the database: A missing details (6), B several asks (5), C out of
+scope (5), D (8), E (5), F (8) and G (6): 43 cases, 15 of them dev and 28 held out. F covers memory over several sessions (consent, a changed
 fact, isolation between customers, forgetting with a residue check) and G covers the 3,000-token stress
 (25 turns, a 600-token message, 30 bookings, a pending confirmation under 12 side questions, 20 stored facts,
 a summary after the window slid). `cases run` plays them against the real SQLite tools and stores: offline with
@@ -99,7 +104,13 @@ python -m servicemate cases list
 python -m servicemate cases run                  # all cases, scripted, no network
 python -m servicemate cases run --category F --dev
 python -m servicemate cases run --live           # the real model of configs/settings.yaml and .env
+python -m servicemate cases run --log logs/run.jsonl --manifest-dir logs   # with the audit log and its manifest
+python -m servicemate log check logs/run.jsonl   # schema, order, no raw id, no personal detail
+python -m servicemate eval report --log logs/run.jsonl --out results       # every metric from the log
 ```
+
+The metrics, the experiments, the rating sheet, the cost worksheet and the order of the final run are in
+`docs/evaluation.md`; the log format is in `docs/log_schema.md`.
 
 A case passes when every turn matches its gold labels (tools called, tool error codes, state, words in the
 reply, and for F and G the prompt size, the cuts, the words in the prompt), the memory after each session is
@@ -150,6 +161,11 @@ docs/architecture.md       architecture figure (Task 1(b)) and pattern table (Ta
 docs/business_rules.md     prices, hours, rules, error codes, seed data
 docs/local_model_runbook.md  serving a local model with llama.cpp in the lab
 docs/memory_and_budget.md  state and memory stores, ranking, forgetting, budget manager, strategies, cases F and G
+docs/log_schema.md         the audit log: fields, event types, redaction, manifest
+docs/evaluation.md         metrics, experiments, probe, rating sheet, cost worksheet, final-run order
+prompts/                   system prompt v1 and v2, few-shot examples
+logs/                      final-run log and manifest (dev logs in logs/dev/ are git-ignored)
+results/                   tables written by `eval report` and the experiments
 src/servicemate/
   llm/                     OpenAI-compatible client (hosted and local), token counters, result types
   db/                      SQLite schema, repository functions, deterministic seed data (M2)
@@ -158,12 +174,12 @@ src/servicemate/
   tools/confirm.py         confirmation tokens and pending actions; idempotency.py: no double writes
   tools/faults.py          FaultInjector: seeded failures, lost replies, simulated crashes
   models.py                local model catalog, resumable downloader with checksum check
-  eval/                    test cases as data (cases.py) and the runner that plays them (runner.py)
   memory/store.py          C2: memory contract
   memory/sqlite_store.py   the real memory store: consent, ranked retrieval under the memory budget, forget (M3)
   memory/ranking.py        hybrid, recency and embedding rankers
   memory/forget.py         forget needles and the ForgetAuditor
-  observability/logger.py  C3: log event contract, list logger for tests
+  observability/          C3: logger.py (contract, list logger), jsonl.py (JSON-lines writer), redact.py, schema.py (log check), manifest.py
+  logtools.py              run header and footer, `log check`, manifest commands
   core/state.py            C4: conversation state, state machine, pending action, scrubbing
   core/state_store.py      the real state store: one SQLite row per customer and session (M3)
   core/router.py           intent router
@@ -173,12 +189,14 @@ src/servicemate/
   core/budget.py           ContextBudgetManager: the cut order under the 2,500-token prompt target (M3)
   core/shortterm.py        short-term strategies S1 to S3; core/summary.py: extractive and model summaries
   agent/                   ReAct agent, plan-then-execute baseline, step parsing, error adaptation
-  checks/verifier.py       claim verifier hook
+  checks/                  validators.py (form and grounding), recovery.py (ladder), verifier.py (claim guard)
+  agent/schema.py          TurnUnderstanding: 13 intents, entity keys, parsing and checks
+  eval/                    cases, runner, metrics.py, report.py, understanding.py (probe), rating.py, effects.py; evalcli.py is the `eval` command
   app/bootstrap.py         wiring: real, development (real or fake tools) and offline (all fakes)
   testing/fakes.py         scripted model, in-memory tools, memory and state
   config.py, clock.py, demo.py, smoke.py, experiments.py, trace.py, __main__.py
 tests/                     unit, contract and integration tests
-tests/cases/               the test plan as YAML (categories D, E, F and G so far)
+tests/cases/               the test plan as YAML (categories A to G, 43 cases)
 ```
 
 ## Who owns what
@@ -188,7 +206,7 @@ tests/cases/               the test plan as YAML (categories D, E, F and G so fa
 | M1 | Agent core and integration lead | `llm/`, `core/manager.py`, `core/router.py`, `core/workflows.py`, `agent/`, `app/`, repo, CI, contracts, fakes |
 | M2 | Tools and database | done: `db/`, `tools/grooming.py` (real C1), `tools/confirm.py`, `tools/idempotency.py`, `tools/faults.py`, `models.py`, `eval/`, cases D and E, local model runbook |
 | M3 | State, memory and budget | done: `core/state_store.py` and `memory/` behind C4 and C2 (consent, ranking, forgetting with an audit), `core/budget.py`, `core/shortterm.py`, `core/summary.py` behind `PromptBuilder`, cases F and G, `docs/memory_and_budget.md` |
-| M4 | Observability, checks and evaluation | JSON-lines logger behind C3, the claim verifier and validators, evaluation runs and metrics, user interface |
+| M4 | Observability, checks and evaluation | done: JSON-lines logger, redaction and manifest behind C3, validators, recovery ladder, claim guard, prompts v1 and v2, understanding schema, evaluation metrics, report, probe, rating sheet, cost worksheet, experiments, cases A, B and C, `docs/log_schema.md`, `docs/evaluation.md` |
 
 A member's module is integrated when the contract tests in `tests/contract/` pass for it (add it to the
 `params` of the fixture) and `build_app` can be called with it.
@@ -207,13 +225,13 @@ can be switched off for the before/after experiment. Variables, names set in the
 | `SERVICEMATE_LLM_BASE_URL`, `SERVICEMATE_LLM_MODEL`, `SERVICEMATE_LLM_API_KEY` | hosted OpenAI-compatible endpoint |
 | `SERVICEMATE_LOCAL_BASE_URL`, `SERVICEMATE_LOCAL_MODEL` | local model server |
 | `SERVICEMATE_CONFIRM_SECRET` | signs the confirmation tokens (tool layer) |
-| `SERVICEMATE_LOG_SALT` | salt for the customer hash in the log (log writer) |
+| `SERVICEMATE_LOG_SALT` | salt for the customer hash in the log; without it a random salt is used and the log header says so |
 
 ## Reproducibility
 
 * Temperature 0 and, where the provider supports it, a fixed `llm.seed` (set it in the YAML); the exact
   model id and the provider-reported token usage are logged on every call.
 * The simulated date is an argument (`--session-date`), so a run does not depend on the real day.
-* The final run should record the package versions (`pip freeze`) next to its log.
+* The final run should record the package versions (`pip freeze`) next to its log; `MANIFEST.sha256` and `run_manifest.json` (commit, `git_dirty`, config hash, prompt file hashes) come from `--manifest-dir`.
 * All tests use a scripted model and run without a network; results to be reported must be reproduced
   in Prayogshala.

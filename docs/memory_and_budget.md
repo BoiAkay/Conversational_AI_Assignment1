@@ -154,12 +154,12 @@ every turn of every case, whatever the labels say.
 | F6 | no | forgetting one fact keeps the others; the forgotten value is gone from every store and file | 2 turns |
 | F7 | no | "forget everything": no residue of three values in states, facts or file bytes | 3 turns |
 | F8 | no | facts about two pets are kept apart | 5 turns |
-| G1 | yes | 25 availability questions in one session | prompt 794 tokens in turn 1, then 1,130 to 1,134 from turn 4 on; no cut |
-| G2 | yes | a 600-token pasted message with four stored facts and three padded earlier turns | 2,417 tokens; the memory is cut from 4 facts to 1, the preferred groomer stays |
-| G3 | no | a tool result with 30 bookings is written as 5 bookings and "(+25 more)"; the end state still has all 30 | 820 tokens |
+| G1 | yes | 25 availability questions in one session | prompt 895 tokens in turn 1, then 1,231 to 1,235 from turn 4 on; no cut |
+| G2 | yes | a 600-token pasted message with four stored facts and three padded earlier turns | 2,484 tokens; the memory is cut from 4 facts to 3, the preferred groomer stays |
+| G3 | no | a tool result with 30 bookings is written as 5 bookings and "(+25 more)"; the end state still has all 30 | 922 tokens |
 | G4 | no | a pending confirmation survives twelve side questions (0 model calls each) and is confirmed at the end | 14 turns |
-| G5 | no | 20 stored facts, 5 may be injected, the two relevant ones are among them | 963 tokens, 5 facts |
-| G6 | no | strategy S2 with the extractive summary: the pet and the date of the first turn are in the prompt of turn 12 although the window has slid | 921 tokens, `SUMMARY:` present |
+| G5 | no | 20 stored facts, 5 may be injected, the two relevant ones are among them | 1,065 tokens, 5 facts |
+| G6 | no | strategy S2 with the extractive summary: the pet and the date of the first turn are in the prompt of turn 12 although the window has slid | 1,022 tokens, `SUMMARY:` present |
 
 With the default strategy S1 the same G6 conversation loses the first turn (the test
 `test_a_case_setting_changes_how_the_run_goes` shows it).

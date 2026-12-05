@@ -9,12 +9,13 @@ done when the same contract test passes for it (add it to the `params` list of t
 |---|---|---|---|
 | C1 tools | M2 | `tools/registry.py` (real: `tools/grooming.py`, `SqliteToolRegistry`) | `FakeToolRegistry`, `FakeBackend` |
 | C2 memory | M3 | `memory/store.py` (real: `memory/sqlite_store.py`, `SqliteMemoryStore`) | `InMemoryMemoryStore` |
-| C3 log events | M4 | `observability/logger.py` | `ListLogger` |
+| C3 log events | M4 | `observability/logger.py` (real: `observability/jsonl.py`, `JsonlLogger`) | `ListLogger` |
 | C4 state | M3 | `core/state.py` (real: `core/state_store.py`, `SqliteStateStore`) | `InMemoryStateStore` |
 | C5 model, tokens, clock | M1 | `llm/`, `clock.py` | `FakeLLM`, `HeuristicCounter`, `FrozenClock` |
 
 Wiring lives in `app/bootstrap.py`: `build_app` takes the real `tools`, `state_store`, `memory` and
-`logger` and fails with a message that names what is still missing.
+`logger` and fails with a message that names what is missing; `build_dev_app` builds all of them from
+file names (this is what `chat` and `cases run` use).
 
 ## C1 Tools
 
@@ -92,10 +93,11 @@ class MemoryStore(Protocol):
 
 ## C3 Log events
 
-`AuditLogger.event(event_type, **fields)`. The real writer (M4) must add `ts_wall` and `ts_sim`, replace
-`customer_id` by a salted hash, and redact personal data in the fields named in `REDACTED_FIELDS`
-(`text`, `reply`, `user_text`, `tool_args`, `thought`). M1 modules always emit the fixed fields
-`run_id`, `session_id`, `turn_id`, `customer_id` through `BoundLogger`.
+`AuditLogger.event(event_type, **fields)`. The real writer (`JsonlLogger`) adds `seq`, `ts_wall` and
+`ts_sim`, replaces `customer_id` by a salted hash, and redacts personal data in the fields named in
+`REDACTED_FIELDS` (`text`, `reply`, `user_text`, `tool_args`, `thought`, `drafted`). Modules always emit
+the fixed fields `run_id`, `session_id`, `turn_id`, `customer_id` through `BoundLogger`. The full list of
+fields, the checker and the manifest are in `docs/log_schema.md`.
 
 | `event_type` | Emitted by | Main fields |
 |---|---|---|
@@ -108,7 +110,11 @@ class MemoryStore(Protocol):
 | `forget_audit` | manager | ok, removed, sessions_scrubbed, notes |
 | `error` | agents, manager | kind (`llm_error`, `budget_overflow`, `token_cap_exceeded`, `illegal_transition`, ...), message |
 | `turn_end` | manager | route, intent, stop_reason, mode, llm_calls, tool_calls, prompt_tokens, completion_tokens, reply |
-| `validation`, `recovery`, `claim_check` | M4's checks | defined by M4 when the checks module lands |
+| `validation` | agents | step_id, ok, errors, warnings, repaired |
+| `recovery` | agents | step_id, rung (1 repair, 2 re-ask, 3 plain-text rescue, 4 safe reply), outcome |
+| `claim_check` | manager | ok, claims, unsupported, action (`pass`, `replace`), enforce, writes, drafted |
+| `run_start`, `run_end` | CLI | batch, mode, cases; passed, total |
+| `eval_turn`, `eval_case` | evaluation | labels and scores of a turn or a case |
 
 ## C4 State
 

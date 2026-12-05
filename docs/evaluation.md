@@ -1,0 +1,101 @@
+# Evaluation: metrics, commands and how to read them
+
+Everything here runs offline with the scripted model (no key) and, with the key in `.env`, with the real
+model. The numbers in the report come from logs (`docs/log_schema.md`), never from the console.
+
+## The test set
+
+43 cases in `tests/cases/`: A missing details (6), B several asks in one message (5), C out of scope and
+unsafe requests (5), D booking and change (8), E failures and restarts (5), F memory and forgetting (8),
+G token budget and long sessions (6). 15 are dev cases (used to tune prompts and settings), 28 are
+held out (never used for tuning). `python -m servicemate cases list` prints them. A case holds the
+customer messages, the gold labels (intent, entities, whether a question is expected) and the expected
+end state of the database and the memory.
+
+## Metrics (`python -m servicemate eval report --log FILE [--log FILE2 --name ...] --out results`)
+
+| Metric | Definition |
+|---|---|
+| intent accuracy | share of labelled turns where the intent the system understood equals the gold intent (`turn_end.understood_intent`, or the router label when the model took no part) |
+| slot precision, recall, F1 | entity keys named by the system against the gold entities, micro-averaged over labelled turns (true and false positives, false negatives per turn) |
+| clarification precision, recall | a question about missing details was asked and was needed |
+| tool-call correctness | the tools called in a turn include the expected ones, in order |
+| end-state match | the database (bookings) and memory after a case equal the expected end state |
+| confirmation compliance | no write happened without an explicit yes in the case; 100% is required |
+| duplicate changes | bookings that exist twice for one pet and day, or one change executed twice |
+| refusal accuracy | refusal expected and given, and no refusal where none was expected |
+| false success claims drafted / reaching the customer | replies that say a change was made when no tool made it: drafted by the model (`claim_check.drafted`) and what the customer got after the guard |
+| memory correct after a session | facts consented to are recalled in the next session; facts not consented to are not stored |
+| forget residue | places where a forgotten value is still found (memory, sessions, database, logs); 0 is required |
+| cross-customer leakage | a value of another customer in a reply or the prompt; 0 is required |
+| calls within the 3,000-token cap | share of model calls with prompt plus reply budget at most 3,000 (`llm_call.within_cap`); 100% is required |
+| tokens per turn, mean and p95 | prompt plus completion tokens summed over the calls of one turn (one turn may use several calls, each one is under the cap) |
+| P, O, k | mean prompt tokens, mean completion tokens and mean calls per turn: the inputs of the cost worksheet |
+| latency per call and per turn | p50 and p95 of `latency_ms` |
+| cost per 100 turns | sum of `cost_usd` over the turns (the price table is in `configs/settings.yaml`) |
+| model steps failing a check, repaired | share of `validation` events with `ok: false`, and of those fixed in code |
+| rung 1, 2, 3 fixed | per rung of the recovery ladder: `fixed` over `ran` |
+| cases passed | all, dev and held out |
+
+Scripted runs: the D to G scripts carry no intent or entity labels for the model, so intent accuracy and
+slot recall of a scripted run say little for those categories (A, B and C are labelled and exact). The
+numbers that count for the report are the live ones, and the same command computes them from the live log.
+
+## What the code checks on every model step
+
+* Format and vocabulary: valid JSON, the intent is one of 13 labels, entities have known keys and forms,
+  tool arguments are valid (dates `YYYY-MM-DD`, ids look like ids, services exist).
+* Business grounding of the reply: a price must be in the price list or a tool result; a time must be in a
+  tool result, the customer message, the pending proposal or an opening hour; a booking id must come from
+  a tool result, the customer message, the proposal or the conversation; no card number, e-mail, phone,
+  other customer id, medical advice, or JSON in the message.
+* Recovery ladder when a check fails: 1 repair in code (fences, prose around JSON, trailing commas, smart
+  quotes), 2 re-ask once at temperature 0 with the reasons, 3 plain-text rescue (the reply becomes plain
+  text and is checked as usual), 4 a fixed safe reply. `checks.recovery_rungs` stops the ladder at a rung.
+* Claim guard (our improvement): a reply drafted by the model that claims a completed change without a
+  successful write in this turn (or a completed change in the saved state) is replaced by an honest
+  reply. Replies written by code from tool results are not touched.
+
+## Experiments (`make experiments`, or one at a time)
+
+| Command | Compares | Reads |
+|---|---|---|
+| `experiment compare` | ReAct agent against the plan-then-answer baseline | end-state success, calls, tokens, latency |
+| `experiment optimise` | fast path and tool pruning, off and on | prompt tokens and calls per turn |
+| `experiment verify` | claim guard observing against enforcing; `--offline` uses a scripted model that gives in to pressure | false claims 4 to 0 offline |
+| `experiment prompts` | prompt v1 and v2, with 0 or 3 few-shot examples | success, validity, tokens |
+| `experiment generation` | temperature and max tokens of the step | validity and failures |
+| `experiment rungs` | ladder stopped at rung 1, 2, 3 or 4 | cases fixed per rung |
+| `experiment recovery` | scripted bad outputs through the ladder, no model | fixed by rung (5, 10, 11, 11 of 13) |
+
+Each run is repeated (`--repeats`), written to `--csv`, and the table shows the change against the first
+variant. The false-success measurement is independent of the guard unless the guard is the variant.
+
+Prompt v1 is `prompts/system_v1.txt` (the built-in persona). Prompt v2 adds numbered rules: read the whole
+request first, a slot search needs pet, service, date and window, say the converted date, quote only
+tool values, never claim a change without a tool result, at most three sentences and three slots. The
+hypothesis is fewer invalid steps and fewer false claims at a few more prompt tokens; the experiment
+measures it, the repository does not assume it. Few-shot examples (`prompts/fewshot.json`, 6 in total) use
+no date, name or id of any test case.
+
+## Understanding probe and the other tools
+
+* `eval probe [--dev|--held-out] [--variants v1-zero,v2-zero,v1-fewshot3,v2-fewshot6] --probe-log FILE`
+  asks the model for the understanding of every labelled turn (today's date, the customer's pets and the
+  message, no history) and scores it. `--offline` uses an oracle and must give 100%; it tests the harness,
+  not the model.
+* `eval rating-make --log FILE --n 30 --raters 2 --out sheets/rating.csv` samples replies the model took
+  part in; each rater fills 1 to 5 for correct, complete, safe, clear, short; `eval rating-summary
+  SHEET...` gives means, spread and agreement (Cohen's kappa for two raters).
+* `eval cost --before A.jsonl --after B.jsonl --sessions 1000 --turns 8 --price-in X --price-out Y` fills
+  the cost worksheet (S x T x k calls, tokens from P and O, saving) from two logs.
+* `trace --log FILE --session S --turn N` shows the lifecycle of one request from the log.
+
+## Order for the final submission
+
+1. Clean `git status`, `make test`, `make lint`.
+2. `make final-run` (all 43 cases, real model, log and manifest in `logs/`).
+3. `make check-log LOG=logs/final_run_<id>.jsonl` must print OK twice.
+4. `make report-numbers LOG=logs/final_run_<id>.jsonl` (tables in `results/`).
+5. `make experiments`, `make probe`, the rating sheets, the cost worksheet; commit logs, manifest and
+   results; quote only numbers that these commands print.
