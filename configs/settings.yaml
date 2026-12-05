@@ -33,6 +33,7 @@ llm:
   json_mode: false         # send response_format=json_object (not every local server accepts it)
   max_tokens_param: max_tokens   # some newer hosted models need max_completion_tokens
   send_temperature: true
+  reasoning_effort: ""     # "" sends nothing; reasoning models: hidden thinking counts against max_tokens and can empty a reply
   seed: null
   price_in_per_m: 0.0      # USD per 1M input tokens, fill in from the provider page on the day of measurement
   price_out_per_m: 0.0     # USD per 1M output tokens
