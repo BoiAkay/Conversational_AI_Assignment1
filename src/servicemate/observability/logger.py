@@ -1,4 +1,4 @@
-"""Audit log contract (C3). The JSONL writer with redaction and hashing is M4's.
+"""Audit log contract (C3). The JSONL writer with redaction and hashing is observability/jsonl.py.
 
 Every module emits events through AuditLogger.event(event_type, **fields). Implementations must
   * add ts_wall (wall clock) and ts_sim (simulated date) to each record,
@@ -15,6 +15,8 @@ from __future__ import annotations
 from typing import Any, Protocol, runtime_checkable
 
 EVENT_TYPES = (
+    "run_start",
+    "run_end",
     "llm_call",
     "tool_call",
     "trim_event",
@@ -27,9 +29,11 @@ EVENT_TYPES = (
     "error",
     "route_decision",
     "turn_end",
+    "eval_turn",
+    "eval_case",
 )
 
-REDACTED_FIELDS = ("text", "reply", "user_text", "tool_args", "thought")
+REDACTED_FIELDS = ("text", "reply", "user_text", "tool_args", "thought", "drafted")
 
 
 @runtime_checkable
