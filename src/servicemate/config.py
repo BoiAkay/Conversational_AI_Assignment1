@@ -100,10 +100,10 @@ class SessionSettings:
 
 @dataclass
 class OptimisationSettings:
-    fast_path: bool = (
-        True  # refusals, hours, prices, own bookings and pets, small talk: code, not the agent
-    )
-    tool_pruning: bool = True  # the agent sees only the tools of the request's intent
+    # refusals, hours, prices, own bookings and pets, small talk: answered by code, not by the agent
+    fast_path: bool = True
+    # the agent sees only the tools of the intent of the request
+    tool_pruning: bool = True
 
 
 @dataclass
@@ -129,6 +129,12 @@ def _merge(target: Any, values: Mapping[str, Any], path: str) -> None:
             _merge(current, value, f"{path}{key}.")
         else:
             setattr(target, key, value)
+
+
+def merge_settings(settings: Settings, values: Mapping[str, Any]) -> Settings:
+    """Apply a mapping of overrides (for example from a test case) to settings; unknown keys are errors."""
+    _merge(settings, values, "")
+    return settings
 
 
 def load_settings(path: str | Path | None = None) -> Settings:

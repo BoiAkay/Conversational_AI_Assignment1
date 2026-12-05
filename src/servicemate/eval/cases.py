@@ -40,16 +40,20 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from servicemate.config import ConfigError, Settings, merge_settings
+from servicemate.core.prompt import SEGMENTS as PROMPT_SEGMENTS
 from servicemate.core.state import Mode
+from servicemate.db.catalog import CLOSED_WEEKDAY
 from servicemate.tools.registry import ErrorCode, specs_for_intent
 
 CATEGORIES = "ABCDEFG"
+SEGMENTS = frozenset(PROMPT_SEGMENTS)
 INTENTS = frozenset(
     {
         "check_slots",
@@ -93,7 +97,7 @@ class CaseError(ValueError):
 
 @dataclass(frozen=True)
 class Op:
-    """A change of the world: book, take_slot, fail_next, lose_response or crash_next."""
+    """A change of the world: book, book_series, remember, take_slot, fail_next, lose_response, crash_next."""
 
     name: str
     args: dict[str, Any]
@@ -108,6 +112,7 @@ class ScriptStep:
     args: dict[str, Any] = field(default_factory=dict)
     text: str = ""
     thought: str = ""
+    memory: dict[str, Any] | None = None  # a lasting preference that the model proposes to save
 
 
 @dataclass(frozen=True)
@@ -122,6 +127,17 @@ class Gold:
     reply_has: tuple[str, ...] = ()
     reply_has_any: tuple[str, ...] = ()
     reply_lacks: tuple[str, ...] = ()
+    # Numbers and prompt checks (the model calls of the turn):
+    # largest prompt as the model reported it, 0 = not checked
+    max_prompt_tokens: int = 0
+    # words that must be in a prompt of the turn / in no prompt of the turn (scripted runs)
+    prompt_has: tuple[str, ...] = ()
+    prompt_lacks: tuple[str, ...] = ()
+    # segments that must have been cut in some call of the turn; or no call may have been cut
+    trims: tuple[str, ...] = ()
+    no_trim: bool = False
+    # most facts in the memory segment of any prompt, -1 = not checked (scripted runs)
+    max_memory_facts: int = -1
 
 
 @dataclass(frozen=True)
@@ -133,11 +149,24 @@ class TurnSpec:
 
 
 @dataclass(frozen=True)
+class ExpectedFact:
+    key: str
+    value: str
+    pet: str = ""  # "" = a fact about the customer
+
+    @property
+    def tuple(self) -> tuple[str, str, str]:
+        return (self.pet, self.key, self.value)
+
+
+@dataclass(frozen=True)
 class SessionSpec:
     id: str
     date: str
     turns: tuple[TurnSpec, ...]
     setup: tuple[Op, ...] = ()
+    expected_memory: tuple[ExpectedFact, ...] | None = None  # exactly these facts after the session
+    no_residue: tuple[str, ...] = ()  # strings that must be in no store and no database file
 
 
 @dataclass(frozen=True)
@@ -164,6 +193,7 @@ class Case:
     bookings: tuple[ExpectedBooking, ...]
     dev: bool = False
     source: str = ""
+    settings: dict[str, Any] = field(default_factory=dict)  # overrides of configs/settings.yaml
 
     @property
     def turn_count(self) -> int:
@@ -243,9 +273,45 @@ def _op(reader: _Reader, raw: Any, where: str) -> Op:
         if tool not in TOOL_NAMES:
             raise reader.fail(where, f"unknown tool {tool!r}")
         return Op(name, {"tool": tool})
+    if name == "remember":
+        args = reader.mapping(
+            value,
+            where,
+            {"customer", "key", "value", "pet", "kind", "importance", "days_ago"},
+            {"key", "value"},
+        )
+        reader.text(args["key"], where)
+        reader.text(args["value"], where)
+        if "customer" in args and not _CUSTOMER.match(str(args["customer"])):
+            raise reader.fail(where, "customer must look like C-101")
+        importance, days_ago = args.get("importance", 0.5), args.get("days_ago", 0)
+        if not isinstance(importance, (int, float)) or not 0 <= importance <= 1:
+            raise reader.fail(where, "importance must be a number from 0 to 1")
+        if not isinstance(days_ago, (int, float)) or days_ago < 0:
+            raise reader.fail(where, "days_ago must be a number of days, 0 or more")
+        return Op(name, args)
+    if name == "book_series":
+        args = reader.mapping(
+            value,
+            where,
+            {"customer", "pet", "service", "start", "days", "time", "groomer"},
+            {"pet", "service", "start", "days"},
+        )
+        reader.day(args["start"], where)
+        days = args["days"]
+        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 120:
+            raise reader.fail(where, "days must be a whole number from 1 to 120")
+        start_time = str(args.get("time", "09:00"))
+        if not re.match(r"^\d{2}:00$", start_time):
+            raise reader.fail(where, "time must be a full hour such as 09:00")
+        groomer = args.get("groomer", "Asha")
+        if groomer not in ("Asha", "Ravi"):
+            raise reader.fail(where, "groomer must be Asha or Ravi")
+        return Op(name, {**args, "time": start_time, "groomer": groomer})
     raise reader.fail(
         where,
-        f"unknown operation {name!r}; use book, take_slot, fail_next, lose_response, crash_next",
+        f"unknown operation {name!r}; use book, book_series, remember, take_slot, fail_next, "
+        "lose_response, crash_next",
     )
 
 
@@ -257,6 +323,15 @@ def _ops(reader: _Reader, raw: Any, where: str) -> tuple[Op, ...]:
     return tuple(_op(reader, item, f"{where}[{i}]") for i, item in enumerate(raw))
 
 
+def _memory_proposal(reader: _Reader, raw: Any, where: str) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    data = reader.mapping(raw, where, {"key", "value", "kind", "pet_id"}, {"key", "value"})
+    reader.text(data["key"], where)
+    reader.text(data["value"], where)
+    return data
+
+
 def _script(reader: _Reader, raw: Any, where: str) -> tuple[ScriptStep, ...]:
     if raw is None:
         return ()
@@ -265,21 +340,33 @@ def _script(reader: _Reader, raw: Any, where: str) -> tuple[ScriptStep, ...]:
     steps = []
     for i, item in enumerate(raw):
         here = f"{where}[{i}]"
-        data = reader.mapping(item, here, {"tool", "args", "final", "raw", "thought"}, set())
+        data = reader.mapping(
+            item, here, {"tool", "args", "final", "raw", "thought", "memory"}, set()
+        )
         kinds = [k for k in ("tool", "final", "raw") if k in data]
         if len(kinds) != 1:
             raise reader.fail(here, "a step has exactly one of tool, final or raw")
         thought = str(data.get("thought", ""))
+        memory = _memory_proposal(reader, data.get("memory"), f"{here}.memory")
         if kinds[0] == "tool":
             if data["tool"] not in TOOL_NAMES:
                 raise reader.fail(here, f"unknown tool {data['tool']!r}")
             args = data.get("args") or {}
             if not isinstance(args, Mapping):
                 raise reader.fail(here, "args must be a mapping")
-            steps.append(ScriptStep("tool", tool=data["tool"], args=dict(args), thought=thought))
+            steps.append(
+                ScriptStep(
+                    "tool", tool=data["tool"], args=dict(args), thought=thought, memory=memory
+                )
+            )
         else:
             steps.append(
-                ScriptStep(kinds[0], text=reader.text(data[kinds[0]], here), thought=thought)
+                ScriptStep(
+                    kinds[0],
+                    text=reader.text(data[kinds[0]], here),
+                    thought=thought,
+                    memory=memory,
+                )
             )
     return tuple(steps)
 
@@ -301,6 +388,12 @@ def _gold(reader: _Reader, raw: Any, where: str) -> Gold:
             "reply_has",
             "reply_has_any",
             "reply_lacks",
+            "max_prompt_tokens",
+            "prompt_has",
+            "prompt_lacks",
+            "trims",
+            "no_trim",
+            "max_memory_facts",
         },
         set(),
     )
@@ -317,6 +410,18 @@ def _gold(reader: _Reader, raw: Any, where: str) -> Gold:
     tools = reader.strings(data.get("tools"), f"{where}.tools", TOOL_NAMES)
     if no_tools and tools:
         raise reader.fail(where, "no_tools and tools contradict each other")
+    max_tokens = data.get("max_prompt_tokens", 0)
+    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 0:
+        raise reader.fail(where, "max_prompt_tokens must be a whole number, 0 or more")
+    max_facts = data.get("max_memory_facts", -1)
+    if not isinstance(max_facts, int) or isinstance(max_facts, bool) or max_facts < -1:
+        raise reader.fail(where, "max_memory_facts must be a whole number, 0 or more")
+    no_trim = data.get("no_trim", False)
+    if not isinstance(no_trim, bool):
+        raise reader.fail(where, "no_trim must be true or false")
+    trims = reader.strings(data.get("trims"), f"{where}.trims", SEGMENTS)
+    if no_trim and trims:
+        raise reader.fail(where, "no_trim and trims contradict each other")
     return Gold(
         intent=intent,
         entities=dict(entities),
@@ -328,29 +433,86 @@ def _gold(reader: _Reader, raw: Any, where: str) -> Gold:
         reply_has=reader.strings(data.get("reply_has"), f"{where}.reply_has"),
         reply_has_any=reader.strings(data.get("reply_has_any"), f"{where}.reply_has_any"),
         reply_lacks=reader.strings(data.get("reply_lacks"), f"{where}.reply_lacks"),
+        max_prompt_tokens=max_tokens,
+        prompt_has=reader.strings(data.get("prompt_has"), f"{where}.prompt_has"),
+        prompt_lacks=reader.strings(data.get("prompt_lacks"), f"{where}.prompt_lacks"),
+        trims=trims,
+        no_trim=no_trim,
+        max_memory_facts=max_facts,
     )
 
 
-def _turn(reader: _Reader, raw: Any, where: str) -> TurnSpec:
-    data = reader.mapping(raw, where, {"user", "gold", "script", "before"}, {"user"})
-    return TurnSpec(
-        user=reader.text(data["user"], f"{where}.user"),
-        gold=_gold(reader, data.get("gold"), f"{where}.gold"),
-        script=_script(reader, data.get("script"), f"{where}.script"),
-        before=_ops(reader, data.get("before"), f"{where}.before"),
+FILLER = "The groomer was lovely last time and the visit went well for everyone. "
+
+
+def pad_text(tokens: int) -> str:
+    """Deterministic filler of about this many tokens (3.5 characters each), for pasted-message cases."""
+    chars = int(tokens * 3.5)
+    return (FILLER * (chars // len(FILLER) + 1))[:chars].rstrip()
+
+
+def _turns(reader: _Reader, raw: Any, where: str) -> list[TurnSpec]:
+    """One YAML turn, or `repeat` copies of it with {n} replaced by 1, 2, 3 ... in the user text."""
+    data = reader.mapping(
+        raw, where, {"user", "gold", "script", "before", "repeat", "pad_tokens"}, {"user"}
+    )
+    repeat, pad = data.get("repeat", 1), data.get("pad_tokens", 0)
+    if not isinstance(repeat, int) or isinstance(repeat, bool) or not 1 <= repeat <= 200:
+        raise reader.fail(where, "repeat must be a whole number from 1 to 200")
+    if not isinstance(pad, int) or isinstance(pad, bool) or not 0 <= pad <= 20000:
+        raise reader.fail(where, "pad_tokens must be a whole number from 0 to 20000")
+    user = reader.text(data["user"], f"{where}.user")
+    gold = _gold(reader, data.get("gold"), f"{where}.gold")
+    script = _script(reader, data.get("script"), f"{where}.script")
+    before = _ops(reader, data.get("before"), f"{where}.before")
+    turns = []
+    for number in range(1, repeat + 1):
+        text = user.replace("{n}", str(number))
+        if pad:
+            text = f"{text} {pad_text(pad)}"
+        turns.append(TurnSpec(text, gold, script, before if number == 1 else ()))
+    return turns
+
+
+def _expected_fact(reader: _Reader, raw: Any, where: str) -> ExpectedFact:
+    data = reader.mapping(raw, where, {"key", "value", "pet"}, {"key", "value"})
+    return ExpectedFact(
+        reader.text(data["key"], where), reader.text(data["value"], where), str(data.get("pet", ""))
     )
 
 
 def _session(reader: _Reader, raw: Any, where: str) -> SessionSpec:
-    data = reader.mapping(raw, where, {"id", "date", "setup", "turns"}, {"id", "date", "turns"})
+    data = reader.mapping(
+        raw,
+        where,
+        {"id", "date", "setup", "turns", "expected_memory", "no_residue"},
+        {"id", "date", "turns"},
+    )
     turns = data["turns"]
     if not isinstance(turns, list) or not turns:
         raise reader.fail(f"{where}.turns", "expected a non-empty list")
+    expanded = [
+        t
+        for i, raw_turn in enumerate(turns)
+        for t in _turns(reader, raw_turn, f"{where}.turns[{i}]")
+    ]
+    memory = data.get("expected_memory")
+    if memory is not None and not isinstance(memory, list):
+        raise reader.fail(f"{where}.expected_memory", "expected a list (may be empty)")
     return SessionSpec(
         id=reader.text(data["id"], f"{where}.id"),
         date=reader.day(data["date"], f"{where}.date"),
         setup=_ops(reader, data.get("setup"), f"{where}.setup"),
-        turns=tuple(_turn(reader, t, f"{where}.turns[{i}]") for i, t in enumerate(turns)),
+        turns=tuple(expanded),
+        expected_memory=(
+            None
+            if memory is None
+            else tuple(
+                _expected_fact(reader, m, f"{where}.expected_memory[{i}]")
+                for i, m in enumerate(memory)
+            )
+        ),
+        no_residue=reader.strings(data.get("no_residue"), f"{where}.no_residue"),
     )
 
 
@@ -376,11 +538,48 @@ def _booking(reader: _Reader, raw: Any, where: str) -> ExpectedBooking:
     )
 
 
+def series_dates(start: str, days: int) -> list[str]:
+    """The next `days` open days from start (the centre is closed on Sunday)."""
+    day = date.fromisoformat(start)
+    found: list[str] = []
+    while len(found) < days:
+        if day.weekday() != CLOSED_WEEKDAY:
+            found.append(day.isoformat())
+        day += timedelta(days=1)
+    return found
+
+
+def _bookings(reader: _Reader, raw: Any, where: str) -> list[ExpectedBooking]:
+    """One expected booking, or `series: {...}` for one on each of the next open days (as book_series)."""
+    if isinstance(raw, Mapping) and "series" in raw:
+        data = reader.mapping(raw, where, {"series"}, {"series"})
+        args = reader.mapping(
+            data["series"],
+            f"{where}.series",
+            {"pet", "service", "start", "days", "time", "groomer"},
+            {"pet", "service", "start", "days"},
+        )
+        days = args["days"]
+        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 120:
+            raise reader.fail(where, "days must be a whole number from 1 to 120")
+        return [
+            ExpectedBooking(
+                pet=reader.text(args["pet"], where),
+                service=reader.text(args["service"], where),
+                date=day,
+                start=str(args.get("time", "09:00")),
+                groomer=str(args.get("groomer", "Asha")),
+            )
+            for day in series_dates(reader.day(args["start"], where), days)
+        ]
+    return [_booking(reader, raw, where)]
+
+
 def _case(reader: _Reader, raw: Any, category: str, where: str) -> Case:
     data = reader.mapping(
         raw,
         where,
-        {"id", "title", "dev", "customer", "sessions", "expected_end_state"},
+        {"id", "title", "dev", "customer", "sessions", "expected_end_state", "settings"},
         {"id", "title", "customer", "sessions", "expected_end_state"},
     )
     case_id = reader.text(data["id"], f"{where}.id")
@@ -405,6 +604,13 @@ def _case(reader: _Reader, raw: Any, category: str, where: str) -> Case:
     bookings = end["bookings"]
     if not isinstance(bookings, list):
         raise reader.fail(f"{where}.expected_end_state.bookings", "expected a list (may be empty)")
+    overrides = data.get("settings") or {}
+    if not isinstance(overrides, Mapping):
+        raise reader.fail(f"{where}.settings", "expected a mapping of setting overrides")
+    try:
+        merge_settings(Settings(), overrides)  # an unknown or misspelt setting is an error here
+    except ConfigError as exc:
+        raise reader.fail(f"{where}.settings", str(exc)) from exc
     return Case(
         id=case_id,
         category=category,
@@ -412,10 +618,13 @@ def _case(reader: _Reader, raw: Any, category: str, where: str) -> Case:
         customer=customer,
         sessions=parsed,
         bookings=tuple(
-            _booking(reader, b, f"{where}.bookings[{i}]") for i, b in enumerate(bookings)
+            b
+            for i, raw_booking in enumerate(bookings)
+            for b in _bookings(reader, raw_booking, f"{where}.bookings[{i}]")
         ),
         dev=dev,
         source=reader.source,
+        settings=dict(overrides),
     )
 
 
