@@ -2,7 +2,7 @@ PYTHON ?= python3
 VENV ?= .venv
 BIN := $(VENV)/bin
 
-.PHONY: setup test lint format demo clean
+.PHONY: setup test lint format demo cases clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -22,6 +22,9 @@ format:
 
 demo:
 	PYTHONPATH=src $(BIN)/python -m servicemate demo
+
+cases:
+	PYTHONPATH=src $(BIN)/python -m servicemate cases run
 
 clean:
 	rm -rf .pytest_cache .ruff_cache build dist src/*.egg-info

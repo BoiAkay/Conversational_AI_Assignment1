@@ -26,19 +26,23 @@ The demo books Bruno's full groom for Saturday 12 December 2026 (the simulated t
 December), shows the confirmation question, answers yes, and prints how many model calls and tokens
 were used.
 
-## Try the real model against fake tools
+## Try the real model
 
-The tool database, the state store, the memory store and the log writer belong to the other members and
-are wired in `app/bootstrap.py` when they land. Until then the real model can be tried against the fakes:
+The tool database and the real tools (M2) are done. The state store, the memory store and the log writer
+(M3 and M4) are wired in `app/bootstrap.py` when they land. Until then the real model can be tried with the
+real SQLite tools, or with fake tools:
 
 ```bash
 cp .env.example .env          # then edit: SERVICEMATE_LLM_BASE_URL, SERVICEMATE_LLM_MODEL, SERVICEMATE_LLM_API_KEY
 .venv/bin/python -m pip install -e .
 python -m servicemate smoke   # about ten small calls: connection, tokens, JSON steps, one booking
-python -m servicemate chat --customer C-101 --session-date 2026-12-07 --fake-backend
+python -m servicemate chat --customer C-101 --session-date 2026-12-07 --db data/grooming.db
 python -m servicemate chat --customer C-101 --session-date 2026-12-07 --fake-backend --agent baseline
 ```
 
+`--db FILE` uses the SQLite tools; the file is created and filled with the synthetic seed data when it does
+not exist (delete it to start again). `--fake-backend` uses the in-memory fake tools. State, memory and log
+stay in memory in both modes.
 `smoke` prints a table of checks (connection and key, token usage, the 3,000-token cap, the JSON step
 protocol, JSON mode, repeatability, rate-limit headers, and one booking through the agent with fake tools)
 and the model calls of that booking with their tokens. It never prints the key, so the output can be
@@ -62,8 +66,39 @@ contract C3 and prints the numbers of one request by script.
 vLLM) set `llm.provider: local` in `configs/settings.yaml` and `SERVICEMATE_LOCAL_MODEL` in `.env`.
 Local models are slow on a CPU: also set `llm.timeout_s: 300` and `llm.max_retries: 0`.
 
-Test customers in the fake database: `C-101` (Bruno the beagle, Luna the cat) and `C-102` (Max, Coco).
-Slots exist Monday to Saturday, 09:00 to 16:00, with the groomers Asha and Ravi.
+Test customers in the database: `C-101` Anita Rao (Bruno the beagle, Luna the cat) and `C-102` Vikram Shah
+(Max the labrador, Coco the unvaccinated poodle). Slots exist Monday to Saturday, 09:00 to 16:00, with the
+groomers Asha and Ravi. The rules and the data are in `docs/business_rules.md`.
+
+## Local models
+
+`configs/models.yaml` lists four Q4_K_M GGUF models with their sizes and sha256. The downloader resumes after
+a break and refuses a file whose checksum does not match; `docs/local_model_runbook.md` explains how to serve
+one with the llama.cpp server on the lab machine and what to record for the run manifest.
+
+```bash
+python -m servicemate models list
+python -m servicemate models download llama-3.2-3b-instruct --dest models
+python -m servicemate models verify llama-3.2-3b-instruct --dest models
+```
+
+## Test cases
+
+The test plan (roadmap, Appendix A) is stored as data in `tests/cases/`, one YAML file per category, with gold
+labels per turn and the expected end state of the database. Categories D (8 cases) and E (5 cases) are in; A,
+B, C belong to M4 and F, G to M3. `cases run` plays them against the real SQLite tools: offline with the
+scripted model replies (this is what CI does), or with `--live` and a real model.
+
+```bash
+python -m servicemate cases list
+python -m servicemate cases run                  # all cases, scripted, no network
+python -m servicemate cases run --category E --dev
+python -m servicemate cases run --live           # the real model of configs/settings.yaml and .env
+```
+
+A case passes when every turn matches its gold labels (tools called, tool error codes, state, words in the
+reply) and the database equals the expected end state without duplicates. The format is described at the top
+of `src/servicemate/eval/cases.py`.
 
 ## How a turn works
 
@@ -101,12 +136,21 @@ flowchart TD
 
 ```
 configs/settings.yaml      budget, model, agent and confirmation settings (secrets only as variable names)
+configs/models.yaml        local GGUF models with size and sha256
 docs/contracts.md          the five interface contracts C1 to C5
 docs/decisions.md          dated decisions and assumptions
 docs/architecture.md       architecture figure (Task 1(b)) and pattern table (Task 1(c))
+docs/business_rules.md     prices, hours, rules, error codes, seed data
+docs/local_model_runbook.md  serving a local model with llama.cpp in the lab
 src/servicemate/
   llm/                     OpenAI-compatible client (hosted and local), token counters, result types
+  db/                      SQLite schema, repository functions, deterministic seed data (M2)
   tools/registry.py        C1: tool specs, result and error types, two-phase write contract
+  tools/grooming.py        the real C1 implementation on SQLite (M2)
+  tools/confirm.py         confirmation tokens and pending actions; idempotency.py: no double writes
+  tools/faults.py          FaultInjector: seeded failures, lost replies, simulated crashes
+  models.py                local model catalog, resumable downloader with checksum check
+  eval/                    test cases as data (cases.py) and the runner that plays them (runner.py)
   memory/store.py          C2: memory contract
   observability/logger.py  C3: log event contract, list logger for tests
   core/state.py            C4: conversation state, state machine, pending action, scrubbing
@@ -116,10 +160,11 @@ src/servicemate/
   core/prompt.py           prompt packing under the token budget (temporary builder)
   agent/                   ReAct agent, plan-then-execute baseline, step parsing, error adaptation
   checks/verifier.py       claim verifier hook
-  app/bootstrap.py         wiring: real, development (fake tools) and offline (all fakes)
+  app/bootstrap.py         wiring: real, development (real or fake tools) and offline (all fakes)
   testing/fakes.py         scripted model, in-memory tools, memory and state
   config.py, clock.py, demo.py, smoke.py, experiments.py, trace.py, __main__.py
 tests/                     unit, contract and integration tests
+tests/cases/               the test plan as YAML (categories D and E so far)
 ```
 
 ## Who owns what
@@ -127,7 +172,7 @@ tests/                     unit, contract and integration tests
 | Member | Area | In this repository |
 |---|---|---|
 | M1 | Agent core and integration lead | `llm/`, `core/manager.py`, `core/router.py`, `core/workflows.py`, `agent/`, `app/`, repo, CI, contracts, fakes |
-| M2 | Tools and database | real `ToolRegistry` behind C1 (SQLite, seed data, two-phase writes, business rules) |
+| M2 | Tools and database | done: `db/`, `tools/grooming.py` (real C1), `tools/confirm.py`, `tools/idempotency.py`, `tools/faults.py`, `models.py`, `eval/`, cases D and E, local model runbook |
 | M3 | State, memory and budget | real `StateStore` and `MemoryStore` behind C4 and C2, the context budget manager behind `PromptBuilder` |
 | M4 | Observability, checks and evaluation | JSON-lines logger behind C3, the claim verifier and validators, evaluation runs and metrics, user interface |
 

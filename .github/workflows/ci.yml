@@ -27,4 +27,5 @@ jobs:
       - name: Unit, contract and integration tests (FakeLLM, no real model calls)
         run: python -m pytest -q
       - name: Offline demo smoke test
-        run: PYTHONPATH=src python -m servicemate demo
+        run: PYTHONPATH=src python -m servicemate demo        - name: Test cases D and E, scripted, against the SQLite tools
+          run: PYTHONPATH=src python -m servicemate cases run
