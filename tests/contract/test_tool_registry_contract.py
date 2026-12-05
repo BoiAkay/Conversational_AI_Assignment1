@@ -7,6 +7,7 @@ import pytest
 
 from servicemate.clock import FrozenClock
 from servicemate.testing.fakes import FakeBackend, FakeToolRegistry
+from servicemate.tools.grooming import SqliteToolRegistry
 from servicemate.tools.registry import (
     TOOL_SPECS,
     CallContext,
@@ -45,9 +46,32 @@ class FakeEnv:
         self.registry = FakeToolRegistry(self.backend, self.clock)
 
 
-@pytest.fixture(params=["fake"])
-def env(request):
-    return FakeEnv()
+class SqliteEnv:
+    """The real registry on a SQLite file; restart() opens a new connection like a new process."""
+
+    def __init__(self, tmp_path):
+        self.clock = FrozenClock("2026-12-07")
+        self.path = tmp_path / "grooming.db"
+        self.registry = SqliteToolRegistry(self.path, self.clock, secret="test-secret")
+
+    def call(self, tool, args=None, customer="C-101"):
+        ctx = CallContext(customer, "S1", date(2026, 12, 7), turn_id=1)
+        return self.registry.call(tool, dict(args or {}), ctx)
+
+    def advance(self, seconds):
+        self.clock.advance(seconds)
+
+    def take_slot(self, slot_id):
+        self.registry.take_slot(slot_id)
+
+    def restart(self):
+        self.registry.close()
+        self.registry = SqliteToolRegistry(self.path, self.clock, secret="test-secret")
+
+
+@pytest.fixture(params=["fake", "sqlite"])
+def env(request, tmp_path):
+    return FakeEnv() if request.param == "fake" else SqliteEnv(tmp_path)
 
 
 def book(slot=SAT_9_ASHA, pet="P-1", service="full_groom"):

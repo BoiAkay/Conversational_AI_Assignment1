@@ -16,6 +16,9 @@ tokenizers = ["tiktoken"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+servicemate = ["db/*.sql"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

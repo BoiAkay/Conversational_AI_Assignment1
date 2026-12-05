@@ -15,6 +15,14 @@ from typing import Any, Callable, Union
 
 from servicemate.clock import Clock, FrozenClock
 from servicemate.core.state import ConversationState, scrub_state
+from servicemate.db.catalog import (
+    CLOSING_HOUR,
+    FIRST_START_HOUR,
+    GROOMERS,
+    LAST_START_HOUR,
+    OPENING_HOURS,
+    SERVICE_CATALOG,
+)
 from servicemate.llm.client import LLMResult, Message
 from servicemate.llm.tokens import HeuristicCounter, TokenCounter
 from servicemate.memory.store import Candidate, Fact, ForgetReport, Selector
@@ -77,6 +85,16 @@ class FakeLLM:
 
     def push(self, *items: ScriptItem) -> None:
         self._script.extend(items)
+
+    @property
+    def remaining(self) -> int:
+        """Script items not used yet."""
+        return len(self._script)
+
+    @property
+    def unused(self) -> list[ScriptItem]:
+        """A copy of the script items not used yet."""
+        return list(self._script)
 
     def complete(
         self,
@@ -259,33 +277,6 @@ class InMemoryMemoryStore:
             del self._candidates[cid]
         residue = [f for f in self.list_all(customer_id) if selector.matches(f)]
         return ForgetReport(removed=len(doomed), audit_ok=not residue)
-
-
-SERVICE_CATALOG: dict[str, dict[str, Any]] = {
-    "bath": {
-        "name": "Bath and dry",
-        "price": {"small": 500, "medium": 700, "large": 900},
-        "minutes": {"small": 45, "medium": 60, "large": 75},
-    },
-    "full_groom": {
-        "name": "Full groom",
-        "price": {"small": 800, "medium": 1100, "large": 1500},
-        "minutes": {"small": 60, "medium": 90, "large": 120},
-    },
-    "nail_trim": {
-        "name": "Nail trim",
-        "price": {"small": 300, "medium": 300, "large": 300},
-        "minutes": {"small": 20, "medium": 20, "large": 20},
-    },
-    "de_shedding": {
-        "name": "De-shedding",
-        "price": {"small": 600, "medium": 800, "large": 1000},
-        "minutes": {"small": 45, "medium": 60, "large": 75},
-    },
-}
-GROOMERS = ("Asha", "Ravi")
-OPENING_HOURS = "Mon-Sat 09:00-17:00, closed on Sunday"
-FIRST_START_HOUR, LAST_START_HOUR, CLOSING_HOUR = 9, 16, 17
 
 
 class FakeBackend:

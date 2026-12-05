@@ -374,11 +374,13 @@ class ConversationManager:
         args = {**pending.args, "confirm_token": pending.token}
         step_ctx = ctx.with_step(1)
         result = wf.call_tool(self._tools, pending.tool, args, step_ctx, "confirmation", log, trace)
+        retried = False
         if result.is_error and result.error_code in (
             ErrorCode.TIMEOUT.value,
             ErrorCode.DB_LOCKED.value,
         ):
             self._sleep(self._cfg.retry_wait_s)  # same token: the tool layer makes the repeat safe
+            retried = True
             result = wf.call_tool(
                 self._tools, pending.tool, args, step_ctx, "confirmation", log, trace
             )
@@ -398,7 +400,7 @@ class ConversationManager:
                 self._advance(state, Mode.DONE, "write confirmed and verified", log)
                 reply = (
                     messages.success_text(pending.tool, result.data)
-                    if result.is_ok
+                    if result.is_ok or retried  # our retry found the write the lost reply hid
                     else messages.already_done_text(result.data)
                 )
                 stop = "confirmed_done"

@@ -7,7 +7,7 @@ done when the same contract test passes for it (add it to the `params` list of t
 
 | Contract | Owner of the real implementation | Python definition | Fake |
 |---|---|---|---|
-| C1 tools | M2 | `tools/registry.py` | `FakeToolRegistry`, `FakeBackend` |
+| C1 tools | M2 | `tools/registry.py` (real: `tools/grooming.py`, `SqliteToolRegistry`) | `FakeToolRegistry`, `FakeBackend` |
 | C2 memory | M3 | `memory/store.py` | `InMemoryMemoryStore` |
 | C3 log events | M4 | `observability/logger.py` | `ListLogger` |
 | C4 state | M3 | `core/state.py` | `InMemoryStateStore` |
