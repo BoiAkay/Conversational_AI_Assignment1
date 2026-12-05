@@ -1,8 +1,9 @@
 """Composition root: one place that wires the real implementations; tests wire fakes.
 
-M1 provides the LLM client, token counter, clock, prompt assembly, router, agents and manager. The
-tool registry (M2), the state and memory stores (M3) and the audit logger (M4) are passed in until
-those modules exist; build_offline_app wires the fakes for tests, CI and the demo.
+M1 provides the LLM client, token counter, clock, prompt packing choice, router, agents and manager. M2
+provides the tool registry, M3 the state and memory stores, the budget manager and the short-term
+strategies; the audit logger (M4) is passed in until it exists. build_offline_app wires the fakes (or any
+real component) for tests, CI and the demo.
 """
 
 from __future__ import annotations
@@ -27,12 +28,18 @@ from servicemate.agent.react import ReActAgent
 from servicemate.checks.verifier import ClaimVerifier
 from servicemate.clock import Clock, FrozenClock, SessionClock
 from servicemate.config import Settings, load_settings, make_llm_client
+from servicemate.core.budget import make_packer
 from servicemate.core.manager import ConversationManager, ManagerConfig
-from servicemate.core.prompt import SimplePromptBuilder
 from servicemate.core.router import IntentRouter
+from servicemate.core.shortterm import ShortTermStrategy, make_strategy
 from servicemate.core.state import StateStore
+from servicemate.core.state_store import SqliteStateStore
+from servicemate.core.summary import ExtractiveSummariser, LlmSummariser
 from servicemate.llm.client import LLMClient
 from servicemate.llm.tokens import TokenCounter, make_counter
+from servicemate.memory.forget import ForgetAuditor
+from servicemate.memory.ranking import RankingWeights, make_ranker
+from servicemate.memory.sqlite_store import SqliteMemoryStore
 from servicemate.memory.store import MemoryStore
 from servicemate.observability.logger import AuditLogger, ListLogger
 from servicemate.testing.fakes import (
@@ -49,6 +56,46 @@ from servicemate.tools.registry import ToolRegistry
 
 class MissingComponent(RuntimeError):
     pass
+
+
+def make_short_term(settings: Settings, llm: LLMClient, counter: TokenCounter) -> ShortTermStrategy:
+    """The short-term memory strategy of memory.short_term (S1, S2 or S3)."""
+    mem = settings.memory
+    summariser = None
+    if mem.short_term == "s2":
+        extractive = ExtractiveSummariser(counter)
+        summariser = (
+            extractive
+            if mem.summariser == "extractive"
+            else LlmSummariser(
+                llm, counter, extractive, max_tokens=200, prompt_limit=settings.budget.prompt_target
+            )
+        )
+    return make_strategy(
+        mem.short_term,
+        pairs=settings.agent.recent_turn_pairs,
+        summariser=summariser,
+        recent_pairs=mem.s2_recent_pairs,
+        every=mem.summary_every,
+        summary_tokens=mem.summary_tokens,
+    )
+
+
+def make_memory_store(
+    settings: Settings, path: str | Path, clock: Clock, counter: TokenCounter
+) -> SqliteMemoryStore:
+    mem = settings.memory
+    weights = RankingWeights(
+        mem.weight_relevance, mem.weight_recency, mem.weight_importance, mem.recency_days
+    )
+    return SqliteMemoryStore(
+        path,
+        clock,
+        counter,
+        ranker=make_ranker(mem.ranking, weights),
+        top_k=mem.top_k,
+        min_relevance=mem.min_relevance,
+    )
 
 
 @dataclass
@@ -79,6 +126,8 @@ def assemble(
     run_id: str = "",
     persona_path: str | None = None,
     sleep: Any = time.sleep,
+    auditor: ForgetAuditor | None = None,
+    short_term: ShortTermStrategy | None = None,
 ) -> App:
     persona = load_persona(persona_path)
     budget = settings.budget
@@ -90,7 +139,13 @@ def assemble(
         context_total=budget.context_total,
         reply_reserve=budget.reply_reserve,
     )
-    prompts = SimplePromptBuilder(counter, limit=budget.prompt_target)
+    prompts = make_packer(
+        budget.packer,
+        counter,
+        budget.prompt_target,
+        memory_k=settings.memory.top_k,
+        window_pairs=settings.agent.recent_turn_pairs,
+    )
     react = ReActAgent(
         llm=llm,
         tools=tools,
@@ -130,6 +185,8 @@ def assemble(
         ),
         run_id=run_id,
         sleep=sleep,
+        short_term=short_term or make_short_term(settings, llm, counter),
+        auditor=auditor,
     )
     return App(manager, llm, tools, states, memory, logger, clock, counter, settings, run_id)
 
@@ -146,12 +203,13 @@ def build_app(
     verifier: ClaimVerifier | None = None,
     run_id: str = "",
     persona_path: str | None = None,
+    auditor: ForgetAuditor | None = None,
 ) -> App:
-    """Real wiring. Components that belong to M2, M3 and M4 must be supplied until they exist."""
+    """Real wiring. Components that belong to M4 (the logger) must be supplied until it exists."""
     owners = (
         ("tools", tools, "M2: db/ and tools/grooming.py"),
-        ("state_store", state_store, "M3: core/state.py SQLite store"),
-        ("memory", memory, "M3: memory/ store"),
+        ("state_store", state_store, "M3: core/state_store.py SQLite store"),
+        ("memory", memory, "M3: memory/sqlite_store.py"),
         ("logger", logger, "M4: observability/logger.py JSONL writer"),
     )
     missing = [f"{name} ({owner})" for name, value, owner in owners if value is None]
@@ -171,6 +229,7 @@ def build_app(
         verifier=verifier,
         run_id=run_id,
         persona_path=persona_path,
+        auditor=auditor,
     )
 
 
@@ -184,9 +243,12 @@ def build_dev_app(
     llm: LLMClient | None = None,
     backend: FakeBackend | None = None,
     db_path: str | Path | None = None,
+    state_db: str | Path | None = None,
     sleep: Any = time.sleep,
 ) -> App:
-    """Real model, in-memory stores and log; fake tools, or the real SQLite tools when db_path is given."""
+    """Real model, in-memory log; fake tools or the real SQLite tools (db_path); in-memory state and
+    memory or the SQLite stores (state_db), which keep the conversation and the memory between runs.
+    """
     counter = make_counter(settings.llm.tokenizer)
     clock = SessionClock(session_date, settings.session.start_time)
     tools: ToolRegistry
@@ -198,18 +260,29 @@ def build_dev_app(
         tools = FakeToolRegistry(
             backend, clock, expiry_minutes=settings.confirmation.expiry_minutes
         )
+    states: StateStore
+    memory: MemoryStore
+    auditor: ForgetAuditor | None = None
+    if state_db is not None:
+        states = SqliteStateStore(state_db, clock)
+        sqlite_memory = make_memory_store(settings, state_db, clock, counter)
+        memory = sqlite_memory
+        auditor = ForgetAuditor(sqlite_memory, states)
+    else:
+        states, memory = InMemoryStateStore(), InMemoryMemoryStore(clock, counter)
     return assemble(
         settings,
         llm=llm or make_llm_client(settings, env, counter),
         tools=tools,
-        states=InMemoryStateStore(),
-        memory=InMemoryMemoryStore(clock, counter),
+        states=states,
+        memory=memory,
         logger=ListLogger(),
         clock=clock,
         counter=counter,
         run_id=run_id,
         persona_path=persona_path,
         sleep=sleep,
+        auditor=auditor,
     )
 
 
@@ -228,6 +301,7 @@ def build_offline_app(
     run_id: str = "offline",
     sleep: Any = lambda seconds: None,
     tools: ToolRegistry | None = None,
+    auditor: ForgetAuditor | None = None,
 ) -> App:
     """Scripted model and in-memory stores and log by default; tools may be any registry."""
     settings = settings or load_settings()
@@ -248,4 +322,5 @@ def build_offline_app(
         verifier=verifier,
         run_id=run_id,
         sleep=sleep,
+        auditor=auditor,
     )

@@ -30,6 +30,7 @@ class BudgetSettings:
     reply_reserve: int = 400
     safety_margin: int = 100
     memory_tokens: int = 300
+    packer: str = "priority"  # priority | window | summary_only (Task 4(e))
 
     @property
     def prompt_max(self) -> int:
@@ -38,6 +39,22 @@ class BudgetSettings:
     @property
     def prompt_target(self) -> int:
         return self.prompt_max - self.safety_margin
+
+
+@dataclass
+class MemorySettings:
+    short_term: str = "s1"  # s1 window | s2 rolling summary | s3 slots and last pair (Task 4(b))
+    summariser: str = "llm"  # llm | extractive: how S2 writes the summary
+    s2_recent_pairs: int = 2
+    summary_every: int = 2  # S2 refreshes the summary every this many turns
+    summary_tokens: int = 250
+    top_k: int = 5  # facts retrieved at most
+    ranking: str = "hybrid"  # hybrid | recency | embedding (Task 4(c))
+    weight_relevance: float = 0.5
+    weight_recency: float = 0.3
+    weight_importance: float = 0.2
+    recency_days: float = 30.0
+    min_relevance: float = 0.0
 
 
 @dataclass
@@ -92,6 +109,7 @@ class OptimisationSettings:
 @dataclass
 class Settings:
     budget: BudgetSettings = field(default_factory=BudgetSettings)
+    memory: MemorySettings = field(default_factory=MemorySettings)
     llm: LLMSettings = field(default_factory=LLMSettings)
     agent: AgentSettings = field(default_factory=AgentSettings)
     confirmation: ConfirmationSettings = field(default_factory=ConfirmationSettings)

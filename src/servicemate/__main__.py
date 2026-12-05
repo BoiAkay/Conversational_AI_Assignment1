@@ -3,8 +3,9 @@
 demo        runs the scripted offline demo (no network, no key).
 chat        talks to the assistant in the terminal; --fake-backend uses the fake tools and in-memory stores
             with the real model (set the SERVICEMATE_LLM_* variables, see .env.example); --db FILE uses the
-            real SQLite tools (the file is created and seeded when missing). Without either flag it needs
-            the real tools, state store, memory and logger of M2, M3 and M4.
+            real SQLite tools (the file is created and seeded when missing); --state-db FILE keeps the
+            conversation state and the memory in SQLite between runs. Without any of the three flags it
+            needs the logger of M4 as well.
 models      list | download <id> | verify <id>: the local model files of configs/models.yaml (resumable,
             sha256 checked).
 cases       list | run: the test cases of tests/cases. run plays them with the scripted model replies
@@ -68,7 +69,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     chat.add_argument(
         "--db",
-        help="SQLite file for the real tools (created and seeded when missing); state and memory stay in memory",
+        help="SQLite file for the real tools (created and seeded when missing)",
+    )
+    chat.add_argument(
+        "--state-db",
+        help="SQLite file for the conversation state and the memory; they stay between runs",
     )
 
     smoke = commands.add_parser("smoke", help="check a real model endpoint")
@@ -134,8 +139,10 @@ def _chat(args: argparse.Namespace) -> int:
     if args.fake_backend and args.db:
         print("Use either --fake-backend or --db, not both.", file=sys.stderr)
         return 2
-    if args.fake_backend or args.db:
-        app = build_dev_app(settings, session_date=args.session_date, db_path=args.db)
+    if args.fake_backend or args.db or args.state_db:
+        app = build_dev_app(
+            settings, session_date=args.session_date, db_path=args.db, state_db=args.state_db
+        )
     else:
         app = build_app(settings, session_date=args.session_date)  # raises MissingComponent for now
     print(
@@ -212,7 +219,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _chat(args)
         except MissingComponent as exc:
             print(
-                f"servicemate: {exc}. Use --fake-backend to try the agent with fake tools.",
+                f"servicemate: {exc}. Use --fake-backend, --db or --state-db to try the agent.",
                 file=sys.stderr,
             )
             return 2

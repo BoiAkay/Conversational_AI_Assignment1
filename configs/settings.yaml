@@ -4,6 +4,21 @@ budget:
   reply_reserve: 400       # tokens kept for the reply
   safety_margin: 100       # estimator error margin
   memory_tokens: 300       # budget of the retrieved-memory segment
+  packer: priority         # priority | window | summary_only (Task 4(e): the packer and its two alternatives)
+
+memory:
+  short_term: s1           # s1 last k turn pairs | s2 last 2 pairs plus rolling summary | s3 slots and last pair
+  summariser: llm          # llm | extractive: how s2 writes the summary (extractive needs no model call)
+  s2_recent_pairs: 2       # s2: turn pairs kept verbatim
+  summary_every: 2         # s2: refresh the summary every this many turns
+  summary_tokens: 250      # s2: cap of the rolling summary
+  top_k: 5                 # facts retrieved at most per request
+  ranking: hybrid          # hybrid | recency | embedding (Task 4(c))
+  weight_relevance: 0.5    # score = 0.5 relevance + 0.3 exp(-days / 30) + 0.2 importance
+  weight_recency: 0.3
+  weight_importance: 0.2
+  recency_days: 30
+  min_relevance: 0.0       # facts below this relevance are not injected (0 = rank only)
 
 llm:
   provider: hosted         # hosted | local

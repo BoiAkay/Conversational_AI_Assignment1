@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from servicemate.agent import messages
@@ -19,6 +19,7 @@ from servicemate.checks.verifier import ClaimVerifier, PassThroughVerifier
 from servicemate.clock import Clock
 from servicemate.core import workflows as wf
 from servicemate.core.router import IntentRouter, Route
+from servicemate.core.shortterm import S1Window, ShortTermStrategy
 from servicemate.core.state import (
     ConversationState,
     IllegalTransition,
@@ -28,6 +29,7 @@ from servicemate.core.state import (
     scrub_state,
 )
 from servicemate.llm.client import Message
+from servicemate.memory.forget import forget_needles
 from servicemate.memory.store import Fact, MemoryStore
 from servicemate.observability.logger import AuditLogger, BoundLogger
 from servicemate.tools.registry import CallContext, ErrorCode, ToolKind, ToolRegistry, ToolResult
@@ -90,6 +92,8 @@ class ConversationManager:
         config: ManagerConfig | None = None,
         run_id: str = "",
         sleep: Callable[[float], None] = time.sleep,
+        short_term: ShortTermStrategy | None = None,
+        auditor: Any = None,
     ) -> None:
         self._tools = tools
         self._states = state_store
@@ -100,6 +104,8 @@ class ConversationManager:
         self._router = router or IntentRouter()
         self._verifier = verifier or PassThroughVerifier()
         self._cfg = config or ManagerConfig()
+        self._short: ShortTermStrategy = short_term or S1Window(self._cfg.recent_turn_pairs)
+        self._auditor = auditor  # a ForgetAuditor; None checks only what the stores report
         self._run_id = run_id
         self._sleep = sleep
         if self._cfg.agent not in self._agents:
@@ -164,13 +170,15 @@ class ConversationManager:
                 {"role": "user", "content": text},
                 {"role": "assistant", "content": reply},
             ]
+        usage = self._short.after_turn(state, log)  # S2: refresh the rolling summary
         state.token_ledger.append(
             {
                 "turn": state.turn_index,
                 "route": route.kind,
-                "llm_calls": outcome.llm_calls,
-                "prompt_tokens": outcome.prompt_tokens,
-                "completion_tokens": outcome.completion_tokens,
+                "llm_calls": outcome.llm_calls + usage.llm_calls,
+                "prompt_tokens": outcome.prompt_tokens + usage.prompt_tokens,
+                "completion_tokens": outcome.completion_tokens + usage.completion_tokens,
+                "summary_calls": usage.llm_calls,
             }
         )
         self._states.save(state)
@@ -180,10 +188,10 @@ class ConversationManager:
             intent=route.intent,
             stop_reason=outcome.stop_reason,
             mode=state.mode.value,
-            llm_calls=outcome.llm_calls,
+            llm_calls=outcome.llm_calls + usage.llm_calls,
             tool_calls=len(outcome.trace),
-            prompt_tokens=outcome.prompt_tokens,
-            completion_tokens=outcome.completion_tokens,
+            prompt_tokens=outcome.prompt_tokens + usage.prompt_tokens,
+            completion_tokens=outcome.completion_tokens + usage.completion_tokens,
             reply="[forget confirmation]" if outcome.forgotten else reply,
         )
         return TurnResult(
@@ -192,10 +200,10 @@ class ConversationManager:
             intent=route.intent,
             stop_reason=outcome.stop_reason,
             mode=state.mode.value,
-            llm_calls=outcome.llm_calls,
+            llm_calls=outcome.llm_calls + usage.llm_calls,
             tool_calls=len(outcome.trace),
-            prompt_tokens=outcome.prompt_tokens,
-            completion_tokens=outcome.completion_tokens,
+            prompt_tokens=outcome.prompt_tokens + usage.prompt_tokens,
+            completion_tokens=outcome.completion_tokens + usage.completion_tokens,
             pending_action=state.pending_action if state.pending_action else None,
             tool_trace=outcome.trace,
         )
@@ -336,7 +344,7 @@ class ConversationManager:
         else:
             self._advance(state, Mode.IDLE, "turn finished", log)
         proposal = result.memory_candidate
-        if proposal:
+        if proposal and proposal.get("key") and proposal.get("value"):
             fact = Fact(
                 "",
                 ctx.customer_id,
@@ -513,8 +521,15 @@ class ConversationManager:
         if plan.selector is None:
             return _Outcome(plan.message, "workflow")
         report = self._memory.forget(ctx.customer_id, plan.selector)
-        needles = [f.value for f in plan.matched]
+        needles = forget_needles(plan.matched)  # the value and the words that identify it
         scrubbed = self._states.scrub_customer(ctx.customer_id, needles)
+        checked: list[str] = []
+        if self._auditor is not None:  # scan every store for the forgotten values
+            audit = self._auditor.scan(ctx.customer_id, plan.matched)
+            checked = audit.checked
+            report = replace(
+                report, audit_ok=report.audit_ok and audit.ok, notes=[*report.notes, *audit.residue]
+            )
         log.event(
             "memory_op", op="forget", keys=[f.key for f in plan.matched], removed=report.removed
         )
@@ -523,6 +538,7 @@ class ConversationManager:
             ok=report.audit_ok,
             removed=report.removed,
             sessions_scrubbed=scrubbed,
+            checked=checked,
             notes=report.notes,
         )
         return _Outcome(wf.forget_reply(plan, report), "forgotten", forgotten=needles)
@@ -557,5 +573,4 @@ class ConversationManager:
             self._advance(state, Mode.COLLECTING, "customer changed a detail", log)
 
     def _recent(self, state: ConversationState) -> list[Message]:
-        count = self._cfg.recent_turn_pairs * 2
-        return [Message(h["role"], h["content"]) for h in state.history[-count:]] if count else []
+        return self._short.recent(state)
