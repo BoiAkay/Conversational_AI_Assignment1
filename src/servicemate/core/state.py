@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -129,6 +129,7 @@ class ConversationState:
     rolling_summary: str = ""
     history: list[dict[str, str]] = field(default_factory=list)  # verbatim {"role", "content"}
     token_ledger: list[dict[str, Any]] = field(default_factory=list)
+    summarised_messages: int = 0  # how many history messages the rolling summary already covers
 
     def transition(self, target: Mode) -> None:
         if target == self.mode:
@@ -177,6 +178,7 @@ class ConversationState:
             "rolling_summary": self.rolling_summary,
             "history": self.history,
             "token_ledger": self.token_ledger,
+            "summarised_messages": self.summarised_messages,
         }
 
     @classmethod
@@ -198,6 +200,7 @@ class ConversationState:
             rolling_summary=data.get("rolling_summary", ""),
             history=list(data.get("history") or []),
             token_ledger=list(data.get("token_ledger") or []),
+            summarised_messages=int(data.get("summarised_messages", 0)),
         )
 
     def to_json(self) -> str:
@@ -222,22 +225,48 @@ class StateStore(Protocol):
         ...
 
 
-def scrub_state(state: ConversationState, needles: Sequence[str]) -> bool:
-    """Remove the needles from transcript lines, rolling summary, slots and memory proposals."""
+def _matcher(needles: Sequence[str]) -> Callable[[object], bool] | None:
     words = [n.lower() for n in needles if n and n.strip()]
     if not words:
-        return False
+        return None
 
     def hit(value: object) -> bool:
         lowered = str(value).lower()
         return any(w in lowered for w in words)
 
+    return hit
+
+
+def find_mentions(state: ConversationState, needles: Sequence[str]) -> list[str]:
+    """Where the needles still appear in the copies that the forget pipeline must clean."""
+    hit = _matcher(needles)
+    if hit is None:
+        return []
+    found = [f"history[{i}]" for i, h in enumerate(state.history) if hit(h.get("content", ""))]
+    if state.rolling_summary and hit(state.rolling_summary):
+        found.append("rolling_summary")
+    found += [f"slots.{k}" for k, v in state.slots.items() if hit(v)]
+    found += [
+        f"memory_candidates[{i}]"
+        for i, c in enumerate(state.memory_candidates)
+        if hit((c.get("fact") or {}).get("value", ""))
+    ]
+    return found
+
+
+def scrub_state(state: ConversationState, needles: Sequence[str]) -> bool:
+    """Remove the needles from transcript lines, rolling summary, slots and memory proposals."""
+    hit = _matcher(needles)
+    if hit is None:
+        return False
     changed = False
     history = [h for h in state.history if not hit(h.get("content", ""))]
     if len(history) != len(state.history):
         state.history, changed = history, True
+        state.summarised_messages = min(state.summarised_messages, len(history))
     if state.rolling_summary and hit(state.rolling_summary):
-        state.rolling_summary, changed = "", True  # regenerated later without the fact
+        state.rolling_summary, changed = "", True  # rebuilt later from the remaining transcript
+        state.summarised_messages = 0
     slots = {k: v for k, v in state.slots.items() if not hit(v)}
     if len(slots) != len(state.slots):
         state.slots, changed = slots, True

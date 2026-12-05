@@ -150,6 +150,14 @@ class InMemoryStateStore:
     def save(self, state: ConversationState) -> None:
         self._data[(state.customer_id, state.session_id)] = state.to_json()
 
+    def sessions(self, customer_id: str) -> list[ConversationState]:
+        """Every saved session of the customer (used by the forget audit)."""
+        return [
+            ConversationState.from_json(text)
+            for (owner, _), text in sorted(self._data.items())
+            if owner == customer_id
+        ]
+
     def scrub_customer(self, customer_id: str, needles: Sequence[str]) -> int:
         changed = 0
         for key, text in list(self._data.items()):
@@ -236,6 +244,10 @@ class InMemoryMemoryStore:
 
     def discard(self, candidate_id: str) -> None:
         self._candidates.pop(candidate_id, None)
+
+    def candidates(self, customer_id: str) -> list[Candidate]:
+        """Proposals that wait for the customer's answer (used by the forget audit)."""
+        return [c for c in self._candidates.values() if c.customer_id == customer_id]
 
     def list_all(self, customer_id: str) -> list[Fact]:
         return sorted(

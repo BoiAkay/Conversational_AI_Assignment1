@@ -1,21 +1,34 @@
-"""Contract tests for MemoryStore (C2) and StateStore (C4). M3's real stores must pass the same tests."""
+"""Contract tests for MemoryStore (C2) and StateStore (C4). The real stores of M3 pass the same tests."""
 
 import pytest
 
 from servicemate.clock import FrozenClock
 from servicemate.core.state import ConversationState, Mode, PendingAction, StateStore
+from servicemate.core.state_store import SqliteStateStore
+from servicemate.memory.sqlite_store import SqliteMemoryStore
 from servicemate.memory.store import Candidate, Fact, MemoryStore, Selector
 from servicemate.testing.fakes import InMemoryMemoryStore, InMemoryStateStore
 
 
-@pytest.fixture(params=["in-memory"])
-def memory(request):
-    return InMemoryMemoryStore(FrozenClock("2026-12-07"))
+@pytest.fixture(params=["in-memory", "sqlite"])
+def memory(request, tmp_path):
+    clock = FrozenClock("2026-12-07")
+    if request.param == "sqlite":
+        store = SqliteMemoryStore(tmp_path / "memory.db", clock)
+        yield store
+        store.close()
+    else:
+        yield InMemoryMemoryStore(clock)
 
 
-@pytest.fixture(params=["in-memory"])
-def states(request):
-    return InMemoryStateStore()
+@pytest.fixture(params=["in-memory", "sqlite"])
+def states(request, tmp_path):
+    if request.param == "sqlite":
+        store = SqliteStateStore(tmp_path / "state.db", FrozenClock("2026-12-07"))
+        yield store
+        store.close()
+    else:
+        yield InMemoryStateStore()
 
 
 def candidate(memory, customer="C-101", key="preferred_groomer", value="Asha", pet_id=None):
