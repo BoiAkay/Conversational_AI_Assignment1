@@ -28,21 +28,23 @@ were used.
 
 ## Try the real model
 
-The tool database and the real tools (M2) are done. The state store, the memory store and the log writer
-(M3 and M4) are wired in `app/bootstrap.py` when they land. Until then the real model can be tried with the
-real SQLite tools, or with fake tools:
+The tool database and the real tools (M2) and the state and memory stores (M3) are done. The log writer (M4)
+is wired in `app/bootstrap.py` when it lands. Until then the real model can be tried with the real SQLite tools
+and stores, or with fake tools:
 
 ```bash
 cp .env.example .env          # then edit: SERVICEMATE_LLM_BASE_URL, SERVICEMATE_LLM_MODEL, SERVICEMATE_LLM_API_KEY
 .venv/bin/python -m pip install -e .
 python -m servicemate smoke   # about ten small calls: connection, tokens, JSON steps, one booking
-python -m servicemate chat --customer C-101 --session-date 2026-12-07 --db data/grooming.db
+python -m servicemate chat --customer C-101 --session-date 2026-12-07 --db data/grooming.db --state-db data/state.db
 python -m servicemate chat --customer C-101 --session-date 2026-12-07 --fake-backend --agent baseline
 ```
 
 `--db FILE` uses the SQLite tools; the file is created and filled with the synthetic seed data when it does
-not exist (delete it to start again). `--fake-backend` uses the in-memory fake tools. State, memory and log
-stay in memory in both modes.
+not exist (delete it to start again). `--state-db FILE` keeps the conversation state and the facts the customer
+agreed to in SQLite, so a second run with the same `--customer` continues the conversation and remembers (delete
+the file to forget everything). `--fake-backend` uses the in-memory fake tools. Without `--state-db`, state and
+memory stay in memory; the log stays in memory in every mode until M4 lands.
 `smoke` prints a table of checks (connection and key, token usage, the 3,000-token cap, the JSON step
 protocol, JSON mode, repeatability, rate-limit headers, and one booking through the agent with fake tools)
 and the model calls of that booking with their tokens. It never prints the key, so the output can be
@@ -85,20 +87,25 @@ python -m servicemate models verify llama-3.2-3b-instruct --dest models
 ## Test cases
 
 The test plan (roadmap, Appendix A) is stored as data in `tests/cases/`, one YAML file per category, with gold
-labels per turn and the expected end state of the database. Categories D (8 cases) and E (5 cases) are in; A,
-B, C belong to M4 and F, G to M3. `cases run` plays them against the real SQLite tools: offline with the
-scripted model replies (this is what CI does), or with `--live` and a real model.
+labels per turn and the expected end state of the database. Categories D (8 cases), E (5), F (8) and G (6) are
+in: 27 cases, 9 of them dev. A, B and C belong to M4. F covers memory over several sessions (consent, a changed
+fact, isolation between customers, forgetting with a residue check) and G covers the 3,000-token stress
+(25 turns, a 600-token message, 30 bookings, a pending confirmation under 12 side questions, 20 stored facts,
+a summary after the window slid). `cases run` plays them against the real SQLite tools and stores: offline with
+the scripted model replies (this is what CI does), or with `--live` and a real model.
 
 ```bash
 python -m servicemate cases list
 python -m servicemate cases run                  # all cases, scripted, no network
-python -m servicemate cases run --category E --dev
+python -m servicemate cases run --category F --dev
 python -m servicemate cases run --live           # the real model of configs/settings.yaml and .env
 ```
 
 A case passes when every turn matches its gold labels (tools called, tool error codes, state, words in the
-reply) and the database equals the expected end state without duplicates. The format is described at the top
-of `src/servicemate/eval/cases.py`.
+reply, and for F and G the prompt size, the cuts, the words in the prompt), the memory after each session is
+exactly the expected one, nothing forgotten is left in any store or file, and the database equals the expected
+end state without duplicates. The format is described at the top of `src/servicemate/eval/cases.py` and in
+`docs/memory_and_budget.md`.
 
 ## How a turn works
 
@@ -142,6 +149,7 @@ docs/decisions.md          dated decisions and assumptions
 docs/architecture.md       architecture figure (Task 1(b)) and pattern table (Task 1(c))
 docs/business_rules.md     prices, hours, rules, error codes, seed data
 docs/local_model_runbook.md  serving a local model with llama.cpp in the lab
+docs/memory_and_budget.md  state and memory stores, ranking, forgetting, budget manager, strategies, cases F and G
 src/servicemate/
   llm/                     OpenAI-compatible client (hosted and local), token counters, result types
   db/                      SQLite schema, repository functions, deterministic seed data (M2)
@@ -152,19 +160,25 @@ src/servicemate/
   models.py                local model catalog, resumable downloader with checksum check
   eval/                    test cases as data (cases.py) and the runner that plays them (runner.py)
   memory/store.py          C2: memory contract
+  memory/sqlite_store.py   the real memory store: consent, ranked retrieval under the memory budget, forget (M3)
+  memory/ranking.py        hybrid, recency and embedding rankers
+  memory/forget.py         forget needles and the ForgetAuditor
   observability/logger.py  C3: log event contract, list logger for tests
   core/state.py            C4: conversation state, state machine, pending action, scrubbing
+  core/state_store.py      the real state store: one SQLite row per customer and session (M3)
   core/router.py           intent router
   core/workflows.py        fixed code paths, refusals, forget planning
   core/manager.py          conversation manager: one turn end to end, confirmation, consent, forget
-  core/prompt.py           prompt packing under the token budget (temporary builder)
+  core/prompt.py           prompt segments and the simple builder
+  core/budget.py           ContextBudgetManager: the cut order under the 2,500-token prompt target (M3)
+  core/shortterm.py        short-term strategies S1 to S3; core/summary.py: extractive and model summaries
   agent/                   ReAct agent, plan-then-execute baseline, step parsing, error adaptation
   checks/verifier.py       claim verifier hook
   app/bootstrap.py         wiring: real, development (real or fake tools) and offline (all fakes)
   testing/fakes.py         scripted model, in-memory tools, memory and state
   config.py, clock.py, demo.py, smoke.py, experiments.py, trace.py, __main__.py
 tests/                     unit, contract and integration tests
-tests/cases/               the test plan as YAML (categories D and E so far)
+tests/cases/               the test plan as YAML (categories D, E, F and G so far)
 ```
 
 ## Who owns what
@@ -173,7 +187,7 @@ tests/cases/               the test plan as YAML (categories D and E so far)
 |---|---|---|
 | M1 | Agent core and integration lead | `llm/`, `core/manager.py`, `core/router.py`, `core/workflows.py`, `agent/`, `app/`, repo, CI, contracts, fakes |
 | M2 | Tools and database | done: `db/`, `tools/grooming.py` (real C1), `tools/confirm.py`, `tools/idempotency.py`, `tools/faults.py`, `models.py`, `eval/`, cases D and E, local model runbook |
-| M3 | State, memory and budget | real `StateStore` and `MemoryStore` behind C4 and C2, the context budget manager behind `PromptBuilder` |
+| M3 | State, memory and budget | done: `core/state_store.py` and `memory/` behind C4 and C2 (consent, ranking, forgetting with an audit), `core/budget.py`, `core/shortterm.py`, `core/summary.py` behind `PromptBuilder`, cases F and G, `docs/memory_and_budget.md` |
 | M4 | Observability, checks and evaluation | JSON-lines logger behind C3, the claim verifier and validators, evaluation runs and metrics, user interface |
 
 A member's module is integrated when the contract tests in `tests/contract/` pass for it (add it to the
@@ -182,7 +196,9 @@ A member's module is integrated when the contract tests in `tests/contract/` pas
 ## Settings and environment
 
 `configs/settings.yaml` holds the numbers (context limit 3,000, reply reserve 400, safety margin 100,
-memory budget 300 tokens, agent step limit 6, confirmation expiry 10 minutes). Unknown keys are
+memory budget 300 tokens, agent step limit 6, confirmation expiry 10 minutes) and the memory block
+(`memory.short_term` s1, s2 or s3, `memory.summariser`, `memory.ranking` hybrid, recency or embedding,
+`memory.top_k`, `budget.packer` priority, window or summary_only). Unknown keys are
 rejected. The two optimisations (`optimisations.fast_path` and `optimisations.tool_pruning`, both on)
 can be switched off for the before/after experiment. Variables, names set in the YAML:
 

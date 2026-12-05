@@ -36,7 +36,7 @@ Dated, so the report can quote them. "Assumption" means we chose it without an o
 
 | # | Decision | Why |
 |---|---|---|
-| T1 | SQLite through the standard `sqlite3` module, WAL mode, a 5-second busy timeout, one connection per process | No server in the lab; readers do not block the writer; a second process (restart tests) sees the same file |
+| T1 | SQLite through the standard `sqlite3` module, WAL mode, a 3-second busy timeout, one connection per process | No server in the lab; readers do not block the writer; a second process (restart tests) sees the same file |
 | T2 | Every write runs in one `BEGIN IMMEDIATE` transaction, and the rules are checked again inside it | Two writers are serialised, so a slot cannot be taken between the check and the write |
 | T3 | Constraints are the last line of defence: one active booking per slot and one per pet and day (partial unique indexes). A violation becomes `SLOT_TAKEN` or `ONE_BOOKING_PER_PET_DAY`, a busy database `DB_LOCKED` | Even a missed check cannot double book, and the customer gets an answer instead of a crash |
 | T4 | A slot is one hourly start of one groomer; a visit occupies one slot whatever its length. The duration only decides whether the visit ends by 17:00 | A simple model for a synthetic centre (assumption A18); the large-dog rule still has a reason |
@@ -47,6 +47,21 @@ Dated, so the report can quote them. "Assumption" means we chose it without an o
 | T9 | Local models are four Q4_K_M GGUF files in `configs/models.yaml` with size and sha256; `python -m servicemate models` downloads them resumably and verifies the checksum, with the standard library only | The lab may be offline or interrupt a 5 GB download; a wrong file is never used |
 | T10 | Test cases are YAML files, one per category, with gold labels and an expected database end state. `python -m servicemate cases run` plays them against the real SQLite tools, offline with scripted model replies or live with a model | The same cases serve CI and the experiments; a wrong expectation fails loudly |
 | T11 | `build_dev_app(db_path=...)` and `chat --db FILE` use the real tools with in-memory state, memory and log | The team can try the real tools before M3 and M4 land |
+
+## State, memory and budget (M3)
+
+| # | Decision | Why |
+|---|---|---|
+| S1 | The conversation state, the consented facts and the pending proposals share one SQLite file (`--state-db`), separate from the tool database. Both stores use `secure_delete`, and the memory store checkpoints the write-ahead log after a forget | One file to audit after a forget, and the business data (bookings) is never mixed with customer memory |
+| S2 | A fact is replaced when customer, pet and key are the same; the value is cut to 240 characters; the key is normalised to lower case with underscores | A changed preference is an update, not a second fact, and the memory segment stays small |
+| S3 | Proposals wait in `memory_candidates` and survive a restart, but the next message that is not an answer drops them (an unanswered question is a no) | The customer is not asked again out of the blue, and nothing is stored without a yes (D9) |
+| S4 | Retrieval ranks only the facts of the asking customer, takes at most `memory.top_k` (5) under the 300-token memory budget, and orders by 0.5 relevance + 0.3 recency (exp(-days/30)) + 0.2 importance. Recency only (A) and embedding similarity (B, a hashing embedder without download) are kept for the Task 4(c) comparison | The proposed ranking is explainable by hand (worked example 0.795 against 0.4406) and needs no model |
+| S5 | Forgetting works on every derived copy: facts, proposals, index entries, and the transcript lines, rolling summary, slots and proposals of every saved session of the customer. The values to remove are the stored value, names and words with digits ("needles"), so a line that only mentions the same name is removed too. `ForgetAuditor` then checks memory, sessions, database files (counts of the text in the file against the live rows) and log files | A value must not survive in a summary or in a free page; over-deleting a transcript line is cheaper than leaving a trace |
+| S6 | The budget target is 3,000 - 400 (reply) - 100 (safety) = 2,500 tokens. `ContextBudgetManager` is a pure function: it counts the eight segments and only cuts when over the target, in a fixed order (observations, memory 3/1/0, fold oldest pair, summary 120/60/drop, tool schemas, state slots, last pair to its floor, user message middle). The system rules and the pending action are never cut; if nothing helps it raises `BudgetOverflow` and the agent gives a safe reply | The challenge is a hard cap; a fixed order makes the cuts explainable and testable, and the trim events show which segment paid |
+| S7 | The memory is cut before the history (step 2 before step 3) | A long pasted message must not make the assistant forget the open booking; facts can be asked again, a half-dropped turn cannot |
+| S8 | Short-term strategies behind one interface: S1 the last 3 turn pairs (default), S2 the last 2 pairs plus a rolling summary of at most 250 tokens refreshed every 2 turns, S3 the slots plus the last pair. The summary comes from the model (one call at temperature 0) or from the extractive summariser (no call); a failed or unusable model summary falls back to the extractive one | Task 4(b) compares the three; the extractive fallback keeps a turn from failing because of a summary |
+| S9 | The case format got what the memory and stress cases need: scripted memory proposals, `remember` and `book_series` set-up, `repeat` and `pad_tokens` for long runs and pasted messages, per-session `expected_memory` and `no_residue`, per-case `settings`, and gold checks on the prompt (size, words, cuts, number of facts). Every turn of every case also fails when a call exceeds the 3,000 cap | The F and G categories are then data like D and E, run offline in CI and live with a model |
+| S10 | Dev cases are D1, D5, D7, E1, E3, F1, F2, G1 and G2 so far; the remaining dev cases come with A, B and C (two each, 15 in total); the held-out cases stay out of every prompt tuning | The report can separate tuned from untouched cases |
 
 ## Engineering
 
@@ -59,9 +74,9 @@ Dated, so the report can quote them. "Assumption" means we chose it without an o
 
 ## Known limits
 
-* The state store, memory store and JSON-lines logger are the work of M3 and M4;
-  until they land, `python -m servicemate chat --db data/grooming.db` runs the real model against
-  the real tools with in-memory state, memory and log (`--fake-backend` uses fake tools too).
+* The JSON-lines logger is the work of M4; until it lands `python -m servicemate chat --db data/grooming.db
+  --state-db data/state.db` runs the real model against the real tools with the real state and memory stores and
+  an in-memory log (`--fake-backend` uses fake tools and in-memory stores too).
 * Token numbers from the heuristic counter are estimates; the report must use the provider-reported
   usage from the final run.
 * Test results must be reproduced in Prayogshala (screenshots of the final run) before submission.

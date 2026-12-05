@@ -8,9 +8,9 @@ done when the same contract test passes for it (add it to the `params` list of t
 | Contract | Owner of the real implementation | Python definition | Fake |
 |---|---|---|---|
 | C1 tools | M2 | `tools/registry.py` (real: `tools/grooming.py`, `SqliteToolRegistry`) | `FakeToolRegistry`, `FakeBackend` |
-| C2 memory | M3 | `memory/store.py` | `InMemoryMemoryStore` |
+| C2 memory | M3 | `memory/store.py` (real: `memory/sqlite_store.py`, `SqliteMemoryStore`) | `InMemoryMemoryStore` |
 | C3 log events | M4 | `observability/logger.py` | `ListLogger` |
-| C4 state | M3 | `core/state.py` | `InMemoryStateStore` |
+| C4 state | M3 | `core/state.py` (real: `core/state_store.py`, `SqliteStateStore`) | `InMemoryStateStore` |
 | C5 model, tokens, clock | M1 | `llm/`, `clock.py` | `FakeLLM`, `HeuristicCounter`, `FrozenClock` |
 
 Wiring lives in `app/bootstrap.py`: `build_app` takes the real `tools`, `state_store`, `memory` and
@@ -176,7 +176,7 @@ class Agent(Protocol):
     def run(self, req: AgentRequest) -> AgentResult: ...
 
 class PromptBuilder(Protocol):
-    def build(self, inp: PromptInput) -> PackedPrompt: ...      # M3's budget manager replaces SimplePromptBuilder
+    def build(self, inp: PromptInput) -> PackedPrompt: ...      # ContextBudgetManager (core/budget.py) in the real wiring
 
 class ClaimVerifier(Protocol):
     def verify(self, reply, trace, state, ctx) -> str: ...      # M4's verifier; the default passes through

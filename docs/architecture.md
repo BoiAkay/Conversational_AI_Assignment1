@@ -18,8 +18,8 @@ modules are merged.
 How a turn runs: the user interface calls `ConversationManager.handle_turn()`. The manager loads the
 conversation state and the customer's memory, asks `IntentRouter.route()` which pattern fits, and then
 runs one of: a refusal or fixed workflow (no model call), the confirmation step for a pending change,
-the memory consent step, or the agent. The agent builds a prompt that fits the token budget
-(`SimplePromptBuilder.build()`), calls the model (`OpenAICompatClient.complete()`), and reads or
+the memory consent step, or the agent. The agent builds a prompt that fits the token budget (`ContextBudgetManager.build()`, chosen by `budget.packer`; `SimplePromptBuilder` remains for the
+offline fakes), calls the model (`OpenAICompatClient.complete()`), and reads or
 proposes through `ToolRegistry.call()`. A change is executed by the manager only after the customer's
 explicit yes, and is read back before success is claimed. The state is saved after every turn, and
 every model and tool call is written to the log.
@@ -39,8 +39,8 @@ every model and tool call is written to the log.
 | A plan-then-execute baseline next to the ReAct agent (`agent/baseline.py`) | No baseline | Needed for the comparison in Task 3(c); chosen by `agent.kind` in `configs/settings.yaml` |
 | Interfaces first: contracts C1 to C5, fakes and contract tests (`docs/contracts.md`, `testing/fakes.py`, `tests/contract/`) | Build the modules and integrate at the end | Four members work in parallel and CI needs no real model |
 
-Not covered here: the database schema, memory ranking and the context budget packer. They belong to M2
-and M3 and are described from their code.
+Not covered here: the database schema and the memory ranking and context budget in detail. They are
+described in [business_rules.md](business_rules.md) (M2) and [memory_and_budget.md](memory_and_budget.md) (M3).
 
 ## 1(c) Choosing the right pattern
 
