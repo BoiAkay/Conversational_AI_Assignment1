@@ -37,3 +37,7 @@ confirmation:
 
 session:
   start_time: "09:00"      # simulated clock time on the simulated session date
+
+optimisations:             # switched off one by one in the before/after experiment (Task 5(b))
+  fast_path: true          # refusals, hours, prices, own bookings and pets, small talk: code, not the agent
+  tool_pruning: true       # the agent sees only the tools of the request's intent

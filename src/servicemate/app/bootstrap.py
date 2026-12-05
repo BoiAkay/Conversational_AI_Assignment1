@@ -123,6 +123,8 @@ def assemble(
             memory_tokens=budget.memory_tokens,
             read_back=settings.confirmation.read_back,
             retry_wait_s=settings.agent.tool_retry_wait_s,
+            fast_path=settings.optimisations.fast_path,
+            tool_pruning=settings.optimisations.tool_pruning,
         ),
         run_id=run_id,
         sleep=sleep,
@@ -179,6 +181,7 @@ def build_dev_app(
     persona_path: str | None = None,
     llm: LLMClient | None = None,
     backend: FakeBackend | None = None,
+    sleep: Any = time.sleep,
 ) -> App:
     """Real model, fake tools, in-memory stores: lets M1 and the team try the agent before M2 and M3 land."""
     counter = make_counter(settings.llm.tokenizer)
@@ -194,6 +197,7 @@ def build_dev_app(
         counter=counter,
         run_id=run_id,
         persona_path=persona_path,
+        sleep=sleep,
     )
 
 

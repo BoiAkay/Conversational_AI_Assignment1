@@ -41,6 +41,10 @@ class ManagerConfig:
     read_back: bool = True  # verify every confirmed write with a read tool before claiming success
     tool_agent_steps: int = 3  # step limit for the single-read-tool pattern
     retry_wait_s: float = 0.5
+    fast_path: bool = (
+        True  # False: the agent also handles refusals, workflows and single-tool questions
+    )
+    tool_pruning: bool = True  # False: the agent sees every tool, not only the intent's tools
 
 
 @dataclass
@@ -119,6 +123,8 @@ class ConversationManager:
 
         self._expire_pending(state, now, log)
         route = self._router.route(text, state)
+        if not self._cfg.fast_path:
+            route = self._without_fast_path(route)
         shown = "[request to forget a saved item]" if route.handler == "memory_forget" else text
         log.event(
             "route_decision",
@@ -220,6 +226,20 @@ class ConversationManager:
         return turns
 
     # -------------------------------------------------------------- dispatch
+    @staticmethod
+    def _without_fast_path(route: Route) -> Route:
+        """Ablation for the optimisation experiment: the agent answers what the fast path answers in code."""
+        code_only = {
+            "memory_read",
+            "memory_forget",
+            "nothing_to_confirm",
+        }  # the agent has no tool for these
+        if route.kind in ("refuse", "tool") or (
+            route.kind == "workflow" and route.handler not in code_only
+        ):
+            return Route("agent", "", "fast path off", during_pending=route.during_pending)
+        return route
+
     def _dispatch(
         self, route: Route, text: str, state: ConversationState, ctx: CallContext, log: BoundLogger
     ) -> _Outcome:
@@ -280,7 +300,7 @@ class ConversationManager:
             ctx=ctx,
             facts=facts,
             recent_turns=self._recent(state),
-            intent=route.intent if route.kind == "agent" else "",
+            intent=route.intent if route.kind == "agent" and self._cfg.tool_pruning else "",
             allowed_tools=allowed,
             max_steps=steps,
         )

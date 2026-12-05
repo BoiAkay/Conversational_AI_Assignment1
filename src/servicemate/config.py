@@ -82,12 +82,21 @@ class SessionSettings:
 
 
 @dataclass
+class OptimisationSettings:
+    fast_path: bool = (
+        True  # refusals, hours, prices, own bookings and pets, small talk: code, not the agent
+    )
+    tool_pruning: bool = True  # the agent sees only the tools of the request's intent
+
+
+@dataclass
 class Settings:
     budget: BudgetSettings = field(default_factory=BudgetSettings)
     llm: LLMSettings = field(default_factory=LLMSettings)
     agent: AgentSettings = field(default_factory=AgentSettings)
     confirmation: ConfirmationSettings = field(default_factory=ConfirmationSettings)
     session: SessionSettings = field(default_factory=SessionSettings)
+    optimisations: OptimisationSettings = field(default_factory=OptimisationSettings)
 
 
 def _merge(target: Any, values: Mapping[str, Any], path: str) -> None:
