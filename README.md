@@ -69,6 +69,12 @@ state. It prints success, model calls, tokens, seconds, false success claims and
 Task 5(c) per variant; `--csv FILE` keeps every run. `trace` reads a JSON-lines log in the format of
 contract C3 and prints the numbers of one request by script.
 
+Gemini through its OpenAI-compatible route (key from Google AI Studio): `SERVICEMATE_LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`
+and a pinned model id from the provider's list (`gemini-3.5-flash-lite` passed `smoke` on 2026-12-05; a `*-latest` alias moves and was overloaded).
+Gemini models think before they answer and the hidden tokens count against `agent.max_tokens`; if steps come back empty, try
+`llm.reasoning_effort: minimal` in `configs/settings.yaml` (empty by default, so nothing is sent). Fill `llm.price_in_per_m` and
+`llm.price_out_per_m` from the provider's price page, otherwise the cost rows of the report stay at 0.
+
 `.env` is git-ignored; never commit a real key. For a local model server (Ollama, llama.cpp server,
 vLLM) set `llm.provider: local` in `configs/settings.yaml` and `SERVICEMATE_LOCAL_MODEL` in `.env`.
 Local models are slow on a CPU: also set `llm.timeout_s: 300` and `llm.max_retries: 0`.
