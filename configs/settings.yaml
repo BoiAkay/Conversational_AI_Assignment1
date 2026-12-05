@@ -1,0 +1,39 @@
+# Settings for ServiceMate. Secrets are never stored here: only the names of environment variables.
+budget:
+  context_total: 3000      # whole prompt plus reply, per LLM call (special challenge V26)
+  reply_reserve: 400       # tokens kept for the reply
+  safety_margin: 100       # estimator error margin
+  memory_tokens: 300       # budget of the retrieved-memory segment
+
+llm:
+  provider: hosted         # hosted | local
+  base_url_env: SERVICEMATE_LLM_BASE_URL
+  api_key_env: SERVICEMATE_LLM_API_KEY
+  model_env: SERVICEMATE_LLM_MODEL
+  local_base_url_env: SERVICEMATE_LOCAL_BASE_URL
+  local_model_env: SERVICEMATE_LOCAL_MODEL
+  timeout_s: 60            # a local CPU model needs about 300 and max_retries 0
+  max_retries: 2
+  backoff_s: 1.0
+  json_mode: false         # send response_format=json_object (not every local server accepts it)
+  max_tokens_param: max_tokens   # some newer hosted models need max_completion_tokens
+  send_temperature: true
+  seed: null
+  price_in_per_m: 0.0      # USD per 1M input tokens, fill in from the provider page on the day of measurement
+  price_out_per_m: 0.0     # USD per 1M output tokens
+  tokenizer: heuristic     # heuristic | tiktoken[:encoding] | hf:<model id>
+
+agent:
+  kind: react              # react | baseline
+  max_steps: 6
+  temperature: 0.0
+  max_tokens: 300
+  tool_retry_wait_s: 0.5
+  recent_turn_pairs: 3
+
+confirmation:
+  expiry_minutes: 10
+  read_back: true          # verify every confirmed write with a read tool before claiming success
+
+session:
+  start_time: "09:00"      # simulated clock time on the simulated session date
