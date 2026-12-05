@@ -1,0 +1,39 @@
+%%{init: {"flowchart": {"nodeSpacing": 14, "rankSpacing": 36, "curve": "basis", "padding": 5}}}%%
+flowchart LR
+    CLI["User interface<br/>__main__.py<br/>main(), _chat()"]
+    ST["Conversation state<br/>[C4, M3] core/state.py<br/>StateStore.load(), save()"]
+    MEM["Memory store<br/>[C2, M3] memory/store.py<br/>MemoryStore.retrieve(),<br/>propose(), forget()"]
+
+    MGR["Conversation manager<br/>core/manager.py<br/>ConversationManager<br/>.handle_turn()"]
+
+    RT["Intent router<br/>core/router.py<br/>IntentRouter.route()"]
+    WF["Workflows, refusals<br/>core/workflows.py<br/>no model call"]
+    AGT["Agent (settings agent.kind)<br/>agent/react.py<br/>ReActAgent.run()<br/>agent/baseline.py<br/>BaselineAgent.run()"]
+    VER["Claim check [M4]<br/>checks/verifier.py<br/>ClaimVerifier.verify()"]
+    LOG["Audit log [C3, M4]<br/>observability/logger.py<br/>AuditLogger.event()"]
+
+    PB["Prompt packing<br/>core/prompt.py<br/>SimplePromptBuilder<br/>.build()"]
+    REG["Tools [C1, M2]<br/>tools/registry.py<br/>ToolRegistry.call()<br/>two-phase writes"]
+
+    LLM["LLM, hosted or local<br/>llm/hosted.py<br/>OpenAICompatClient<br/>.complete()"]
+    DB[("Database [M2]<br/>SQLite grooming.db")]
+
+    CLI --> MGR
+    ST <--> MGR
+    MEM <--> MGR
+    MGR --> RT
+    MGR --> WF
+    MGR -->|"agent, tool"| AGT
+    MGR -.-> VER
+    MGR -.-> LOG
+    AGT --> PB
+    PB --> LLM
+    AGT -->|"call()"| REG
+    WF -->|"read tools"| REG
+    MGR -->|"confirmed writes"| REG
+    REG --> DB
+
+    classDef built fill:#e8f5e9,stroke:#2e7d32,color:#000
+    classDef contract fill:#fff8e1,stroke:#f9a825,stroke-dasharray:5 3,color:#000
+    class CLI,MGR,RT,WF,AGT,PB,LLM built
+    class ST,MEM,VER,LOG,REG,DB contract
