@@ -34,9 +34,15 @@ are wired in `app/bootstrap.py` when they land. Until then the real model can be
 ```bash
 cp .env.example .env          # then edit: SERVICEMATE_LLM_BASE_URL, SERVICEMATE_LLM_MODEL, SERVICEMATE_LLM_API_KEY
 .venv/bin/python -m pip install -e .
+python -m servicemate smoke   # about ten small calls: connection, tokens, JSON steps, one booking
 python -m servicemate chat --customer C-101 --session-date 2026-12-07 --fake-backend
 python -m servicemate chat --customer C-101 --session-date 2026-12-07 --fake-backend --agent baseline
 ```
+
+`smoke` prints a table of checks (connection and key, token usage, the 3,000-token cap, the JSON step
+protocol, JSON mode, repeatability, rate-limit headers, and one booking through the agent with fake tools)
+and the model calls of that booking with their tokens. It never prints the key, so the output can be
+pasted into a chat or a report. Exit code 0 means no check failed; warnings are listed.
 
 `.env` is git-ignored; never commit a real key. For a local model server (Ollama, llama.cpp server,
 vLLM) set `llm.provider: local` in `configs/settings.yaml` and `SERVICEMATE_LOCAL_MODEL` in `.env`.
@@ -83,6 +89,7 @@ flowchart TD
 configs/settings.yaml      budget, model, agent and confirmation settings (secrets only as variable names)
 docs/contracts.md          the five interface contracts C1 to C5
 docs/decisions.md          dated decisions and assumptions
+docs/architecture.md       architecture figure (Task 1(b)) and pattern table (Task 1(c))
 src/servicemate/
   llm/                     OpenAI-compatible client (hosted and local), token counters, result types
   tools/registry.py        C1: tool specs, result and error types, two-phase write contract
@@ -97,7 +104,7 @@ src/servicemate/
   checks/verifier.py       claim verifier hook
   app/bootstrap.py         wiring: real, development (fake tools) and offline (all fakes)
   testing/fakes.py         scripted model, in-memory tools, memory and state
-  config.py, clock.py, demo.py, __main__.py
+  config.py, clock.py, demo.py, smoke.py, __main__.py
 tests/                     unit, contract and integration tests
 ```
 

@@ -151,12 +151,8 @@ def load_env_file(
     return names
 
 
-def make_llm_client(
-    settings: Settings,
-    env: Mapping[str, str] | None = None,
-    counter: TokenCounter | None = None,
-) -> LLMClient:
-    """Build the hosted or local client; the names of the environment variables come from the settings."""
+def make_llm_config(settings: Settings, env: Mapping[str, str] | None = None) -> HostedConfig:
+    """Connection settings of the configured provider; the environment variable names come from the settings."""
     env = os.environ if env is None else env
     cfg = settings.llm
 
@@ -178,18 +174,27 @@ def make_llm_client(
         "price_out_per_m": cfg.price_out_per_m,
     }
     if cfg.provider == "hosted":
-        config = HostedConfig(
+        return HostedConfig(
             base_url=need(cfg.base_url_env),
             model=need(cfg.model_env),
             api_key=env.get(cfg.api_key_env, ""),
             **common,
         )
-        return OpenAICompatClient(config, counter=counter)
     if cfg.provider == "local":
-        config = local_config(
+        return local_config(
             need(cfg.local_model_env),
             env.get(cfg.local_base_url_env, DEFAULT_LOCAL_BASE_URL),
             **common,
         )
-        return LocalClient(config, counter=counter)
     raise ConfigError(f"unknown llm.provider '{cfg.provider}' (use hosted or local)")
+
+
+def make_llm_client(
+    settings: Settings,
+    env: Mapping[str, str] | None = None,
+    counter: TokenCounter | None = None,
+) -> LLMClient:
+    """Build the hosted or local client for the configured provider."""
+    config = make_llm_config(settings, env)
+    client_class = LocalClient if settings.llm.provider == "local" else OpenAICompatClient
+    return client_class(config, counter=counter)

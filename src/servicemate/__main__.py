@@ -1,9 +1,11 @@
-"""Command line: python -m servicemate demo | chat.
+"""Command line: python -m servicemate demo | chat | smoke.
 
-demo  runs the scripted offline demo (no network, no key).
-chat  talks to the assistant in the terminal; --fake-backend uses the fake tools and in-memory stores
-      with the real model (set the SERVICEMATE_LLM_* variables, see .env.example). Without the flag it
-      needs the real tools, state store, memory and logger of M2, M3 and M4.
+demo   runs the scripted offline demo (no network, no key).
+chat   talks to the assistant in the terminal; --fake-backend uses the fake tools and in-memory stores
+       with the real model (set the SERVICEMATE_LLM_* variables, see .env.example). Without the flag it
+       needs the real tools, state store, memory and logger of M2, M3 and M4.
+smoke  checks a real model endpoint: connection, token usage, the 3,000-token cap, the JSON steps and
+       one booking through the agent. The output never contains the key.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from servicemate.app.bootstrap import MissingComponent, build_app, build_dev_app
 from servicemate.config import ConfigError, load_env_file, load_settings
 from servicemate.demo import run_demo
 from servicemate.observability.logger import ListLogger
+from servicemate.smoke import run_smoke
 
 DEFAULT_CONFIG = "configs/settings.yaml"
 
@@ -43,6 +46,14 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="fake tools and in-memory stores with the real model",
     )
+
+    smoke = commands.add_parser("smoke", help="check a real model endpoint")
+    smoke.add_argument("--config", default=DEFAULT_CONFIG)
+    smoke.add_argument(
+        "--env-file", default=".env", help="KEY=VALUE file; variables already set win"
+    )
+    smoke.add_argument("--session-date", default="2026-12-07", help="simulated today, YYYY-MM-DD")
+    smoke.add_argument("--repeats", type=int, default=2, help="runs of the repeatability check")
     return parser
 
 
@@ -89,6 +100,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        except ConfigError as exc:
+            print(f"servicemate: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "smoke":
+        try:
+            settings = load_settings(args.config)
+            load_env_file(args.env_file)
+            return run_smoke(settings, session_date=args.session_date, repeats=args.repeats)
         except ConfigError as exc:
             print(f"servicemate: {exc}", file=sys.stderr)
             return 2

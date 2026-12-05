@@ -177,14 +177,16 @@ def build_dev_app(
     env: Mapping[str, str] | None = None,
     run_id: str = "dev",
     persona_path: str | None = None,
+    llm: LLMClient | None = None,
+    backend: FakeBackend | None = None,
 ) -> App:
     """Real model, fake tools, in-memory stores: lets M1 and the team try the agent before M2 and M3 land."""
     counter = make_counter(settings.llm.tokenizer)
     clock = SessionClock(session_date, settings.session.start_time)
     return assemble(
         settings,
-        llm=make_llm_client(settings, env, counter),
-        tools=FakeToolRegistry(None, clock, expiry_minutes=settings.confirmation.expiry_minutes),
+        llm=llm or make_llm_client(settings, env, counter),
+        tools=FakeToolRegistry(backend, clock, expiry_minutes=settings.confirmation.expiry_minutes),
         states=InMemoryStateStore(),
         memory=InMemoryMemoryStore(clock, counter),
         logger=ListLogger(),
