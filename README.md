@@ -44,6 +44,20 @@ protocol, JSON mode, repeatability, rate-limit headers, and one booking through 
 and the model calls of that booking with their tokens. It never prints the key, so the output can be
 pasted into a chat or a report. Exit code 0 means no check failed; warnings are listed.
 
+The experiments of Tasks 3(c) and 5(b) and the lifecycle table of Task 1(d) use the same setup:
+
+```bash
+python -m servicemate experiment compare    # ReAct against the plan-then-execute baseline, 3 repeats
+python -m servicemate experiment optimise   # fast path and tool pruning, off and on
+python -m servicemate trace --log logs/final_run.jsonl   # one request as Step | Output | tokens
+```
+
+Each experiment runs scripted conversations (booking, a slot taken by someone else, a read tool that
+times out, cancel, reschedule, a missing detail, refusals) on a fresh fake database and checks the end
+state. It prints success, model calls, tokens, seconds, false success claims and the monthly cost of
+Task 5(c) per variant; `--csv FILE` keeps every run. `trace` reads a JSON-lines log in the format of
+contract C3 and prints the numbers of one request by script.
+
 `.env` is git-ignored; never commit a real key. For a local model server (Ollama, llama.cpp server,
 vLLM) set `llm.provider: local` in `configs/settings.yaml` and `SERVICEMATE_LOCAL_MODEL` in `.env`.
 Local models are slow on a CPU: also set `llm.timeout_s: 300` and `llm.max_retries: 0`.
@@ -104,7 +118,7 @@ src/servicemate/
   checks/verifier.py       claim verifier hook
   app/bootstrap.py         wiring: real, development (fake tools) and offline (all fakes)
   testing/fakes.py         scripted model, in-memory tools, memory and state
-  config.py, clock.py, demo.py, smoke.py, __main__.py
+  config.py, clock.py, demo.py, smoke.py, experiments.py, trace.py, __main__.py
 tests/                     unit, contract and integration tests
 ```
 
@@ -124,7 +138,8 @@ A member's module is integrated when the contract tests in `tests/contract/` pas
 
 `configs/settings.yaml` holds the numbers (context limit 3,000, reply reserve 400, safety margin 100,
 memory budget 300 tokens, agent step limit 6, confirmation expiry 10 minutes). Unknown keys are
-rejected. Variables, names set in the YAML:
+rejected. The two optimisations (`optimisations.fast_path` and `optimisations.tool_pruning`, both on)
+can be switched off for the before/after experiment. Variables, names set in the YAML:
 
 | Variable | Meaning |
 |---|---|

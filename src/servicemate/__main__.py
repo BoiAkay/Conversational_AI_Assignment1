@@ -1,11 +1,14 @@
-"""Command line: python -m servicemate demo | chat | smoke.
+"""Command line: python -m servicemate demo | chat | smoke | experiment | trace.
 
-demo   runs the scripted offline demo (no network, no key).
-chat   talks to the assistant in the terminal; --fake-backend uses the fake tools and in-memory stores
-       with the real model (set the SERVICEMATE_LLM_* variables, see .env.example). Without the flag it
-       needs the real tools, state store, memory and logger of M2, M3 and M4.
-smoke  checks a real model endpoint: connection, token usage, the 3,000-token cap, the JSON steps and
-       one booking through the agent. The output never contains the key.
+demo        runs the scripted offline demo (no network, no key).
+chat        talks to the assistant in the terminal; --fake-backend uses the fake tools and in-memory stores
+            with the real model (set the SERVICEMATE_LLM_* variables, see .env.example). Without the flag it
+            needs the real tools, state store, memory and logger of M2, M3 and M4.
+smoke       checks a real model endpoint: connection, token usage, the 3,000-token cap, the JSON steps and
+            one booking through the agent. The output never contains the key.
+experiment  compare: ReAct against the baseline (Task 3(c)); optimise: the optimisations off and on
+            (Task 5(b)). Runs the real model against fake tools and prints the tables.
+trace       prints the lifecycle of one request from a JSON-lines log (Task 1(d)).
 """
 
 from __future__ import annotations
@@ -17,8 +20,10 @@ from collections.abc import Sequence
 from servicemate.app.bootstrap import MissingComponent, build_app, build_dev_app
 from servicemate.config import ConfigError, load_env_file, load_settings
 from servicemate.demo import run_demo
+from servicemate.experiments import run_experiment
 from servicemate.observability.logger import ListLogger
 from servicemate.smoke import run_smoke
+from servicemate.trace import lifecycle, pick_turn, read_jsonl, to_markdown
 
 DEFAULT_CONFIG = "configs/settings.yaml"
 
@@ -54,6 +59,28 @@ def _parser() -> argparse.ArgumentParser:
     )
     smoke.add_argument("--session-date", default="2026-12-07", help="simulated today, YYYY-MM-DD")
     smoke.add_argument("--repeats", type=int, default=2, help="runs of the repeatability check")
+
+    experiment = commands.add_parser("experiment", help="ReAct versus baseline, or optimisations")
+    experiment.add_argument("kind", choices=("compare", "optimise"))
+    experiment.add_argument("--config", default=DEFAULT_CONFIG)
+    experiment.add_argument(
+        "--env-file", default=".env", help="KEY=VALUE file; variables already set win"
+    )
+    experiment.add_argument("--repeats", type=int, default=3, help="runs per scenario and variant")
+    experiment.add_argument("--scenario", action="append", default=[], help="only this scenario")
+    experiment.add_argument("--session-date", default="2026-12-07", help="simulated today")
+    experiment.add_argument("--csv", help="write every run to this CSV file")
+    experiment.add_argument(
+        "--sessions-per-day", type=float, default=200, help="for the monthly cost"
+    )
+    experiment.add_argument(
+        "--turns-per-session", type=float, default=6, help="for the monthly cost"
+    )
+
+    trace = commands.add_parser("trace", help="lifecycle of one request from a JSON-lines log")
+    trace.add_argument("--log", required=True, help="JSON-lines log file")
+    trace.add_argument("--session", help="session id (default: the turn with the most model calls)")
+    trace.add_argument("--turn", type=int, help="turn number within the session")
     return parser
 
 
@@ -86,6 +113,24 @@ def _chat(args: argparse.Namespace) -> int:
     return 0
 
 
+def _trace(args: argparse.Namespace) -> int:
+    events = read_jsonl(args.log)
+    picked = pick_turn(events)
+    session = args.session or (picked[0] if picked else "")
+    turn = args.turn or (picked[1] if picked else 0)
+    rows = lifecycle(events, session_id=session, turn_id=turn)
+    if not rows:
+        print(
+            f"servicemate: no events for session '{session}' turn {turn} in {args.log}",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"Lifecycle of session {session}, turn {turn}\n")
+    for line in to_markdown(rows):
+        print(line)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -109,6 +154,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             load_env_file(args.env_file)
             return run_smoke(settings, session_date=args.session_date, repeats=args.repeats)
         except ConfigError as exc:
+            print(f"servicemate: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "experiment":
+        try:
+            settings = load_settings(args.config)
+            load_env_file(args.env_file)
+            return run_experiment(
+                args.kind,
+                settings,
+                repeats=args.repeats,
+                session_date=args.session_date,
+                only=args.scenario,
+                csv_path=args.csv,
+                sessions_per_day=args.sessions_per_day,
+                turns_per_session=args.turns_per_session,
+            )
+        except ConfigError as exc:
+            print(f"servicemate: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "trace":
+        try:
+            return _trace(args)
+        except (OSError, ValueError) as exc:
             print(f"servicemate: {exc}", file=sys.stderr)
             return 2
     parser.print_usage(sys.stderr)

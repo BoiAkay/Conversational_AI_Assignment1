@@ -30,6 +30,7 @@ Dated, so the report can quote them. "Assumption" means we chose it without an o
 | D13 | Token accounting: provider-reported usage is the truth, a heuristic counter (3.5 characters per token) gives the pre-flight estimate, both are logged; every call is checked `prompt + 400 reply tokens <= 3000` | Challenge V26; the estimate error can be reported |
 | D14 | Secrets only through environment variables (names in `configs/settings.yaml`, values in a git-ignored `.env`) | Nothing secret in git or in the report; `.env.example` has placeholders only |
 | D15 | Fakes define the reference behaviour; contract tests run against the fakes today and against M2 and M3 later | Four people can work in parallel and integrate without surprises |
+| D16 | The two optimisations of Task 5(b), the router fast path and per-intent tool pruning, are settings (`optimisations.*`), and the experiment switches them one at a time. With the fast path off, memory answers, forgetting and the "nothing to confirm" reply stay in code because the agent has no tool for them | A before and after table needs the same code with one change; the ablation must not remove a safety rule |
 
 ## Engineering
 
