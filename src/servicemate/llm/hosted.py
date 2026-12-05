@@ -60,6 +60,7 @@ class HostedConfig:
     json_mode: bool = False
     max_tokens_param: str = "max_tokens"  # newer hosted models need "max_completion_tokens"
     send_temperature: bool = True
+    reasoning_effort: str = ""  # sent as reasoning_effort when set; "" sends nothing
     seed: int | None = None
     price_in_per_m: float = 0.0
     price_out_per_m: float = 0.0
@@ -101,6 +102,8 @@ class OpenAICompatClient:
             body["temperature"] = temperature
         if response_format and cfg.json_mode:
             body["response_format"] = response_format
+        if cfg.reasoning_effort:
+            body["reasoning_effort"] = cfg.reasoning_effort
         if cfg.seed is not None:
             body["seed"] = cfg.seed
         payload = json.dumps(body).encode("utf-8")

@@ -157,6 +157,9 @@ def test_known_provider_complaints_come_with_the_fix():
     assert "llm.send_temperature: false" in text
     _, text = smoke(FakeServer(status=404, error_text="model not found"))
     assert "SERVICEMATE_LLM_BASE_URL" in text
+    thinking = "Thinking level MINIMAL is not supported for this model."
+    _, text = smoke(FakeServer(status=400, error_text=thinking))
+    assert "llm.reasoning_effort" in text
 
 
 def test_missing_usage_numbers_are_a_warning_not_a_failure():
@@ -176,6 +179,7 @@ def test_a_reply_cut_off_at_the_token_limit_points_to_reasoning_models():
     code, text = smoke(FakeServer(cut=True))
     assert code == 1 and " warn " in row(text, "connection")
     assert " FAIL " in row(text, "step protocol") and "reasoning model" in text
+    assert "llm.reasoning_effort" in text
 
 
 def test_a_prompt_that_breaks_the_token_cap_fails():

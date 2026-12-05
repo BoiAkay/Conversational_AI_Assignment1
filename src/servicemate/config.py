@@ -71,6 +71,7 @@ class LLMSettings:
     json_mode: bool = False
     max_tokens_param: str = "max_tokens"
     send_temperature: bool = True
+    reasoning_effort: str = ""
     seed: int | None = None
     price_in_per_m: float = 0.0
     price_out_per_m: float = 0.0
@@ -227,6 +228,7 @@ def make_llm_config(settings: Settings, env: Mapping[str, str] | None = None) ->
         "json_mode": cfg.json_mode,
         "max_tokens_param": cfg.max_tokens_param,
         "send_temperature": cfg.send_temperature,
+        "reasoning_effort": cfg.reasoning_effort,
         "seed": cfg.seed,
         "price_in_per_m": cfg.price_in_per_m,
         "price_out_per_m": cfg.price_out_per_m,

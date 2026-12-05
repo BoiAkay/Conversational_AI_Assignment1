@@ -97,6 +97,16 @@ def test_parameter_names_can_be_adapted_for_newer_hosted_models():
     assert "temperature" not in body and body["seed"] == 7
 
 
+def test_reasoning_effort_is_sent_only_when_set():
+    transport = ScriptedTransport(reply(), reply())
+    on, _ = make_client(transport, reasoning_effort="minimal")
+    on.complete(MESSAGES, max_tokens=10, temperature=0)
+    off, _ = make_client(transport)
+    off.complete(MESSAGES, max_tokens=10, temperature=0)
+    assert json.loads(transport.calls[0]["body"])["reasoning_effort"] == "minimal"
+    assert "reasoning_effort" not in json.loads(transport.calls[1]["body"])
+
+
 def test_missing_usage_falls_back_to_estimates_and_is_flagged():
     client, _ = make_client(ScriptedTransport(reply(text="x" * 70, usage=False)))
     result = client.complete(MESSAGES, max_tokens=10, temperature=0)

@@ -99,6 +99,13 @@ def test_the_hosted_client_reads_its_values_from_the_named_variables():
     assert "secret-key" not in repr(client.config)
 
 
+def test_reasoning_effort_comes_from_the_settings_and_is_off_by_default():
+    assert make_llm_client(load_settings(), LLM_ENV).config.reasoning_effort == ""
+    settings = load_settings()
+    settings.llm.reasoning_effort = "minimal"
+    assert make_llm_client(settings, LLM_ENV).config.reasoning_effort == "minimal"
+
+
 def test_a_missing_variable_is_named_in_the_error():
     with pytest.raises(ConfigError, match="SERVICEMATE_LLM_MODEL"):
         make_llm_client(load_settings(), {"SERVICEMATE_LLM_BASE_URL": "https://x/v1"})

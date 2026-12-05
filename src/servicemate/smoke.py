@@ -61,6 +61,10 @@ def hint(status: int | None, text: str) -> str:
         return " Set llm.max_tokens_param: max_completion_tokens in configs/settings.yaml."
     if "temperature" in low and ("unsupported" in low or "not support" in low):
         return " Set llm.send_temperature: false in configs/settings.yaml."
+    if "thinking level" in low or "reasoning_effort" in low:
+        return (
+            " Change llm.reasoning_effort in configs/settings.yaml (this model rejects the value)."
+        )
     if status == 429:
         return " Rate limited or out of quota: check the provider's usage page."
     return ""
@@ -77,7 +81,8 @@ def cut_off(result: LLMResult) -> str:
         return ""
     return (
         " The reply was cut off at the token limit: a reasoning model spends it on thinking, "
-        "so use a non-reasoning model or raise agent.max_tokens."
+        "so use a non-reasoning model, set llm.reasoning_effort in configs/settings.yaml "
+        "(for example minimal) or raise agent.max_tokens."
     )
 
 
