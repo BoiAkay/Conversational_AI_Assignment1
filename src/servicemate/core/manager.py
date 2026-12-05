@@ -8,12 +8,14 @@ claimed), consent before saving a preference, forgetting, expiry, and the state 
 
 from __future__ import annotations
 
+import inspect
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from servicemate.agent import messages
+from servicemate.agent.schema import TurnUnderstanding, canonical_intent, normalise_entities
 from servicemate.agent.types import Agent, AgentRequest, AgentResult, ToolCallRecord
 from servicemate.checks.verifier import ClaimVerifier, PassThroughVerifier
 from servicemate.clock import Clock
@@ -62,6 +64,9 @@ class TurnResult:
     completion_tokens: int = 0
     pending_action: PendingAction | None = None
     tool_trace: list[ToolCallRecord] = field(default_factory=list)
+    understanding: TurnUnderstanding | None = (
+        None  # intent, entities and missing details of the turn
+    )
 
 
 @dataclass
@@ -75,6 +80,7 @@ class _Outcome:
     forgotten: list[str] = field(
         default_factory=list
     )  # values that must stay out of the transcript
+    understanding: TurnUnderstanding | None = None
 
 
 class ConversationManager:
@@ -103,6 +109,10 @@ class ConversationManager:
         self._clock = clock
         self._router = router or IntentRouter()
         self._verifier = verifier or PassThroughVerifier()
+        try:  # a verifier of the old kind has no `source` argument
+            self._verifier_source = "source" in inspect.signature(self._verifier.verify).parameters
+        except (TypeError, ValueError):
+            self._verifier_source = False
         self._cfg = config or ManagerConfig()
         self._short: ShortTermStrategy = short_term or S1Window(self._cfg.recent_turn_pairs)
         self._auditor = auditor  # a ForgetAuditor; None checks only what the stores report
@@ -131,7 +141,11 @@ class ConversationManager:
         route = self._router.route(text, state)
         if not self._cfg.fast_path:
             route = self._without_fast_path(route)
-        shown = "[request to forget a saved item]" if route.handler == "memory_forget" else text
+        shown = text
+        if route.handler == "memory_forget":
+            shown = "[request to forget a saved item]"
+        elif route.kind == "refuse" and route.handler == "payment":
+            shown = "[payment details removed]"  # a card number is never kept, not in the log, not in the state
         log.event(
             "route_decision",
             route=route.kind,
@@ -157,7 +171,16 @@ class ConversationManager:
         ):
             reply += f"\n\nI am still waiting for your yes or no on: {pending.summary}."
         reply = self._ask_consent(state, reply, log)
-        reply = self._verifier.verify(reply, outcome.trace, state, ctx)
+        if self._verifier_source:
+            # only text that the model wrote is checked: the rest is built by code from tool results
+            drafted_by = (
+                "model"
+                if route.kind in ("agent", "tool") and outcome.stop_reason == "final"
+                else "code"
+            )
+            reply = self._verifier.verify(reply, outcome.trace, state, ctx, source=drafted_by)  # type: ignore[call-arg]
+        else:
+            reply = self._verifier.verify(reply, outcome.trace, state, ctx)
 
         if outcome.forgotten:  # keep the forgotten value out of the saved transcript
             scrub_state(state, outcome.forgotten)
@@ -167,7 +190,7 @@ class ConversationManager:
             ]
         else:
             state.history += [
-                {"role": "user", "content": text},
+                {"role": "user", "content": shown},
                 {"role": "assistant", "content": reply},
             ]
         usage = self._short.after_turn(state, log)  # S2: refresh the rolling summary
@@ -182,10 +205,16 @@ class ConversationManager:
             }
         )
         self._states.save(state)
+        understood = outcome.understanding or TurnUnderstanding(
+            intent=canonical_intent(route.intent)
+        )
         log.event(
             "turn_end",
             route=route.kind,
             intent=route.intent,
+            understood_intent=understood.intent,
+            entity_keys=sorted(understood.entities),
+            missing=list(understood.missing),
             stop_reason=outcome.stop_reason,
             mode=state.mode.value,
             llm_calls=outcome.llm_calls + usage.llm_calls,
@@ -206,6 +235,7 @@ class ConversationManager:
             completion_tokens=outcome.completion_tokens + usage.completion_tokens,
             pending_action=state.pending_action if state.pending_action else None,
             tool_trace=outcome.trace,
+            understanding=understood,
         )
 
     def run_session(
@@ -277,6 +307,11 @@ class ConversationManager:
             return _Outcome(wf.THANKS, "workflow")
         if handler == "goodbye":
             return _Outcome(wf.GOODBYE, "workflow")
+        if handler == "drop_later":
+            state.later = ""
+            return _Outcome(
+                "Okay, I will leave that for now. Anything else I can help with?", "workflow"
+            )
         if handler == "nothing_to_confirm":
             reply = wf.nothing_to_confirm_reply(state)
             state.last_error = None  # an expiry is reported once
@@ -295,6 +330,8 @@ class ConversationManager:
     def _agent_turn(
         self, route: Route, text: str, state: ConversationState, ctx: CallContext, log: BoundLogger
     ) -> _Outcome:
+        if route.handler == "continue":  # the customer said yes to the ask that was left over
+            text, state.later = state.later or text, ""
         facts = self._memory.retrieve(ctx.customer_id, text, self._cfg.memory_tokens)
         log.event("memory_op", op="retrieve", fact_ids=[f.fact_id for f in facts], count=len(facts))
         allowed: tuple[str, ...] | None = None
@@ -314,6 +351,11 @@ class ConversationManager:
         )
         result = self._agents[self._cfg.agent].run(request)
         self._apply(state, result, route, ctx, log)
+        understanding = TurnUnderstanding(
+            intent=result.intent or canonical_intent(route.intent),
+            entities=normalise_entities(result.slots_update),
+            missing=tuple(result.missing or ()),
+        )
         return _Outcome(
             result.reply,
             result.stop_reason,
@@ -321,6 +363,7 @@ class ConversationManager:
             result.llm_calls,
             result.prompt_tokens,
             result.completion_tokens,
+            understanding=understanding,
         )
 
     def _apply(
@@ -332,6 +375,9 @@ class ConversationManager:
         log: BoundLogger,
     ) -> None:
         state.intent = route.intent
+        state.later = (
+            result.later
+        )  # belongs to the latest proposal; empty when nothing is left over
         state.slots.update(result.slots_update)
         if result.missing is not None:
             state.missing_slots = result.missing
@@ -373,7 +419,7 @@ class ConversationManager:
             pending.status = "cancelled"
             state.pending_action = None
             self._advance(state, Mode.IDLE, "customer said no", log)
-            state.slots, state.missing_slots = {}, []
+            state.slots, state.missing_slots, state.later = {}, [], ""
             return _Outcome("Okay, I have not made that change.", "cancelled")
 
         pending.status = "confirmed"
@@ -411,6 +457,11 @@ class ConversationManager:
                     if result.is_ok or retried  # our retry found the write the lost reply hid
                     else messages.already_done_text(result.data)
                 )
+                if state.later:
+                    reply += (
+                        f"\n\nEarlier you also asked: {state.later}. "
+                        "Say yes and I will go on with that."
+                    )
                 stop = "confirmed_done"
             else:
                 pending.status = "failed"

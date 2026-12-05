@@ -250,6 +250,14 @@ class IntentRouter:
                     "answer to the memory consent question",
                     answer=verdict,
                 )
+        elif state.later and classify_confirmation(text) == "yes" and len(lowered.split()) <= 3:
+            return Route(
+                "agent", "", "continue with what the customer asked for earlier", handler="continue"
+            )
+        elif state.later and classify_confirmation(text) == "no" and len(lowered.split()) <= 3:
+            return Route(
+                "workflow", "smalltalk", "the customer drops the earlier ask", handler="drop_later"
+            )
         elif classify_confirmation(text) in ("yes", "no") and len(lowered.split()) <= 3:
             return Route(
                 "workflow",
@@ -300,6 +308,16 @@ class IntentRouter:
             return Route("workflow", "smalltalk", "goodbye", handler="goodbye")
 
         if not has_action:
+            read_asks = [
+                bool(HOURS_PATTERN.search(lowered) or PRICE_PATTERN.search(lowered)),
+                bool(_LIST_BOOKINGS.search(lowered)),
+                bool(_LIST_PETS.search(lowered)),
+                bool(
+                    _AVAILABILITY.search(HOURS_PATTERN.sub(" ", lowered))
+                ),  # "opening hours" is no ask for slots
+            ]
+            if sum(read_asks) > 1:  # no fixed path answers two different questions
+                return Route("agent", "", "several asks")
             if HOURS_PATTERN.search(lowered) or PRICE_PATTERN.search(lowered):
                 return Route("workflow", "price_or_hours", "fixed lookup", handler="hours_or_price")
             if _LIST_BOOKINGS.search(lowered):

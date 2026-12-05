@@ -196,10 +196,18 @@ def chat_args(*extra):
     ]
 
 
-def test_chat_without_the_other_modules_explains_what_is_missing(capsys):
-    assert main(chat_args()) == 2
-    err = capsys.readouterr().err
-    assert "not available yet" in err and "--fake-backend" in err
+def test_plain_chat_uses_the_real_stores_and_writes_a_dev_log(monkeypatch, capsys, tmp_path):
+    for name, value in LLM_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.chdir(tmp_path)
+    lines = iter(["What are your opening hours?", "/quit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(lines))
+    assert main(chat_args("--agent", "baseline")) == 0
+    assert "Log written to logs/dev/chat_" in capsys.readouterr().out
+    assert (tmp_path / "data" / "grooming.db").exists() and (
+        tmp_path / "data" / "state.db"
+    ).exists()
+    assert len(list((tmp_path / "logs" / "dev").glob("chat_*.jsonl"))) == 1
 
 
 def test_chat_with_a_bad_config_path_fails_cleanly(capsys):

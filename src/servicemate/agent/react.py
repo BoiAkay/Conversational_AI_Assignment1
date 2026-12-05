@@ -28,12 +28,15 @@ from servicemate.agent.messages import (
 )
 from servicemate.agent.protocol import DEFAULT_PERSONA, REACT_PROTOCOL, build_system_text
 from servicemate.agent.types import AgentRequest, AgentResult, ToolCallRecord
+from servicemate.checks.recovery import plain_text_decision, reask_note, rescue_note
 from servicemate.core.prompt import PromptBuilder
 from servicemate.core.state import PendingAction
 from servicemate.llm.client import LLMClient, LLMError, Message
 from servicemate.observability.logger import AuditLogger, BoundLogger
 from servicemate.tools.registry import ErrorCode, ToolRegistry, ToolSpec
 
+# A validator is a callable (decision, request) -> error messages, or an object with
+# validate(decision, request, scratchpad) -> a report with .errors and .warnings (checks/validators.py).
 DecisionValidator = Callable[[StepDecision, AgentRequest], list[str]]
 
 
@@ -75,6 +78,8 @@ class ReActAgent(AgentBase):
         slots: dict[str, Any] = {}
         missing: list[str] | None = None
         memory: dict[str, Any] | None = None
+        intent = ""
+        later = ""
         last_signature: tuple[str, str] | None = None
         streak_code, streak_len = "", 0
         corrections = 0
@@ -96,6 +101,8 @@ class ReActAgent(AgentBase):
                 slots_update=slots,
                 missing=missing,
                 memory_candidate=memory,
+                intent=intent,
+                later=later,
                 last_error=last_error,
                 llm_calls=usage.llm_calls,
                 prompt_tokens=usage.prompt_tokens,
@@ -123,6 +130,10 @@ class ReActAgent(AgentBase):
             )
             if decision is None:
                 return finish(SAFE_INVALID_OUTPUT, "invalid_output", step)
+            if decision.intent and not intent:
+                intent = decision.intent
+            if decision.later:
+                later = decision.later
             slots.update(decision.slots)
             if decision.missing is not None:
                 missing = decision.missing
@@ -224,6 +235,19 @@ class ReActAgent(AgentBase):
         return finish(SAFE_STEP_LIMIT, "step_limit", limit)
 
     # -- validation and recovery ------------------------------------------
+    def _check(
+        self, decision: StepDecision, req: AgentRequest, scratch: list[Message]
+    ) -> tuple[list[str], list[str]]:
+        """(errors, warnings) of the validator for this decision; none without a validator."""
+        validator = self._validator
+        if validator is None:
+            return [], []
+        validate = getattr(validator, "validate", None)
+        if callable(validate):
+            report = validate(decision, req, scratch)
+            return list(report.errors), list(report.warnings)
+        return list(validator(decision, req)), []
+
     def _accept(
         self,
         outcome: ParseOutcome,
@@ -236,8 +260,9 @@ class ReActAgent(AgentBase):
         usage: Usage,
     ) -> StepDecision | None:
         decision, errors = outcome.decision, list(outcome.errors)
-        if decision is not None and self._validator is not None:
-            errors = list(self._validator(decision, req))
+        warnings: list[str] = []
+        if decision is not None:
+            errors, warnings = self._check(decision, req, scratch)
             if errors:
                 decision = None
         log.event(
@@ -245,6 +270,7 @@ class ReActAgent(AgentBase):
             step_id=step,
             ok=decision is not None,
             errors=errors,
+            warnings=warnings,
             repaired=outcome.repaired,
             text=raw,
         )
@@ -252,7 +278,69 @@ class ReActAgent(AgentBase):
             if outcome.repaired:
                 log.event("recovery", step_id=step, rung=1, outcome="fixed")
             return decision
-        return self._reask(raw, errors, req, specs, scratch, step, log, usage)
+        return self._recover(raw, errors, req, specs, scratch, step, log, usage)
+
+    def _recover(
+        self,
+        raw: str,
+        errors: list[str],
+        req: AgentRequest,
+        specs: list[ToolSpec],
+        scratch: list[Message],
+        step: int,
+        log: BoundLogger,
+        usage: Usage,
+    ) -> StepDecision | None:
+        """The ladder after rung 1 (checks/recovery.py): re-ask, plain-text rescue, then the safe reply."""
+        rungs = self.cfg.recovery_rungs
+        decision: StepDecision | None = None
+        if rungs >= 2:
+            decision = self._reask(raw, errors, req, specs, scratch, step, log, usage)
+        else:
+            log.event("recovery", step_id=step, rung=2, outcome="skipped")
+        if decision is None:
+            if rungs >= 3:
+                decision = self._rescue(raw, errors, req, specs, scratch, step, log, usage)
+            else:
+                log.event("recovery", step_id=step, rung=3, outcome="skipped")
+        if decision is None:
+            log.event("recovery", step_id=step, rung=4, outcome="safe_reply")
+        return decision
+
+    def _retry(
+        self,
+        note: str,
+        raw: str,
+        req: AgentRequest,
+        specs: list[ToolSpec],
+        scratch: list[Message],
+        step: int,
+        log: BoundLogger,
+        usage: Usage,
+        rung: int,
+        json_mode: bool,
+    ) -> tuple[str | None, str]:
+        """One recovery call at temperature 0: (model text or None, outcome when there is no text)."""
+        retry_scratch = scratch + [Message("assistant", raw), Message("user", note)]
+        packed = self._pack(req, specs, retry_scratch, "recovery", log, step)
+        if packed is None:
+            log.event("recovery", step_id=step, rung=rung, outcome="budget_overflow")
+            return None, "budget_overflow"
+        try:
+            response = self._call_llm(
+                packed,
+                "recovery",
+                step,
+                self.cfg.recovery_max_tokens,
+                0.0,
+                log,
+                usage,
+                json_mode=json_mode,
+            )
+        except LLMError as exc:
+            log.event("recovery", step_id=step, rung=rung, outcome="llm_error", message=str(exc))
+            return None, "llm_error"
+        return response.text, ""
 
     def _reask(
         self,
@@ -266,32 +354,55 @@ class ReActAgent(AgentBase):
         usage: Usage,
     ) -> StepDecision | None:
         """Recovery rung 2: one re-ask at temperature 0 with the validator message."""
-        note = (
-            "Your last reply was not valid: "
-            + "; ".join(errors)
-            + ". Reply again with ONE valid JSON object as specified."
+        text, _ = self._retry(
+            reask_note(errors), raw, req, specs, scratch, step, log, usage, 2, True
         )
-        retry_scratch = scratch + [Message("assistant", raw), Message("user", note)]
-        packed = self._pack(req, specs, retry_scratch, "recovery", log, step)
-        if packed is None:
-            log.event("recovery", step_id=step, rung=2, outcome="budget_overflow")
+        if text is None:
             return None
-        try:
-            response = self._call_llm(
-                packed, "recovery", step, self.cfg.recovery_max_tokens, 0.0, log, usage
-            )
-        except LLMError as exc:
-            log.event("recovery", step_id=step, rung=2, outcome="llm_error", message=str(exc))
-            return None
-        outcome = parse_decision(response.text)
+        outcome = parse_decision(text)
         decision = outcome.decision
-        if decision is not None and self._validator is not None and self._validator(decision, req):
-            decision = None
+        problems = list(outcome.errors)
+        if decision is not None:
+            problems, _ = self._check(decision, req, scratch)
+            if problems:
+                decision = None
         log.event(
             "recovery",
             step_id=step,
             rung=2,
             outcome="fixed" if decision else "failed",
-            errors=outcome.errors,
+            errors=problems,
+        )
+        return decision
+
+    def _rescue(
+        self,
+        raw: str,
+        errors: list[str],
+        req: AgentRequest,
+        specs: list[ToolSpec],
+        scratch: list[Message],
+        step: int,
+        log: BoundLogger,
+        usage: Usage,
+    ) -> StepDecision | None:
+        """Recovery rung 3: ask for the message in plain words; it becomes a final reply."""
+        text, _ = self._retry(
+            rescue_note(errors), raw, req, specs, scratch, step, log, usage, 3, False
+        )
+        if text is None:
+            return None
+        decision = plain_text_decision(text)
+        problems: list[str] = ["the text is not a usable message"] if decision is None else []
+        if decision is not None:
+            problems, _ = self._check(decision, req, scratch)
+            if problems:
+                decision = None
+        log.event(
+            "recovery",
+            step_id=step,
+            rung=3,
+            outcome="fixed" if decision else "failed",
+            errors=problems,
         )
         return decision

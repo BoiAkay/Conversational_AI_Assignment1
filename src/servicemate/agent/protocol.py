@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 DEFAULT_PERSONA = """You are ServiceMate, the booking assistant of a pet grooming centre. You help customers check prices and slots, book, cancel or reschedule grooming visits, and remember their preferences.
@@ -19,7 +20,7 @@ REACT_PROTOCOL = """Reply with ONE JSON object and nothing else, either
 {"thought": "<one short sentence>", "action": {"tool": "<tool name>", "args": {<arguments>}}}
 or
 {"thought": "<one short sentence>", "final": "<message to the customer>"}
-Optional keys: "slots" (details learned, for example {"pet_id": "P-1", "date": "2026-12-12"}), "missing" (list of details still needed), "memory" ({"key": "...", "value": "...", "kind": "semantic|pet"} when the customer states a lasting preference).
+Optional keys, in your first reply to a request: "intent" (one of check_slots, book, cancel, reschedule, list_bookings, list_pets, price_or_hours, smalltalk, out_of_scope), "slots" (details the customer gave: pet_name, species, size, service_type, date as YYYY-MM-DD, time_window morning or afternoon, booking_id, groomer), "missing" (the names of the details that are still needed), "later" (short text of what the customer still wants after the change you propose, when the message has several asks), "memory" ({"key": "...", "value": "...", "kind": "semantic|pet"} when the customer states a lasting preference).
 After an action you receive an OBSERVATION; then continue or give the final message."""
 
 BASELINE_PLAN_PROTOCOL = """Plan all tool calls now, without waiting for results. Reply with ONE JSON object and nothing else:
@@ -31,8 +32,32 @@ BASELINE_REPLY_PROTOCOL = """You receive the results of the tool calls. Reply wi
 {"final": "<message to the customer, based only on the results>"}"""
 
 
-def build_system_text(persona: str, protocol: str) -> str:
-    return persona.strip() + "\n\n" + protocol.strip()
+def build_system_text(persona: str, protocol: str, fewshot: str = "") -> str:
+    text = persona.strip() + "\n\n" + protocol.strip()
+    return text + "\n\n" + fewshot.strip() if fewshot.strip() else text
+
+
+def load_fewshot(path: str | Path | None, count: int) -> str:
+    """The first `count` examples of the few-shot file as text for the system prompt; "" for zero-shot.
+
+    A missing or unreadable file gives "" (the run then is zero-shot and the log says prompt.fewshot 0 only
+    if the setting says so: check `fewshot_loaded` in the run header).
+    """
+    if not path or count <= 0:
+        return ""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    examples = data.get("examples", []) if isinstance(data, dict) else []
+    blocks = []
+    for item in examples[:count]:
+        reply = json.dumps(item.get("reply", {}), separators=(",", ":"), ensure_ascii=True)
+        blocks.append(
+            f"Example (today is {item.get('today', '')}):\n"
+            f"Customer: {item.get('customer', '')}\nYou: {reply}"
+        )
+    return "EXAMPLES (the format only):\n" + "\n\n".join(blocks) if blocks else ""
 
 
 def load_persona(path: str | Path | None) -> str:

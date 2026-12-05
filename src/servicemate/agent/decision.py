@@ -9,6 +9,7 @@ preference the customer stated: {"key", "value", "kind", "pet_id"}).
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from dataclasses import dataclass, field
@@ -19,10 +20,13 @@ from servicemate.agent.types import ToolCall
 _FENCE_START = re.compile(r"^```[a-zA-Z]*\s*")
 _FENCE_END = re.compile(r"\s*```$")
 _TRAILING_COMMA = re.compile(r",\s*([}\]])")
+_SMART_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
+_MAX_REPAIR_CHARS = 20000
 
 
 def extract_json_object(text: str) -> tuple[dict[str, Any] | None, bool]:
-    """Return (object, repaired). Repairs: code fences, prose around the object, trailing commas."""
+    """Return (object, repaired). Repairs: code fences, prose around the object, trailing commas, smart
+    quotes, and a Python-style dict (single quotes, True/False/None)."""
     stripped = text.strip()
     try:
         obj = json.loads(stripped)
@@ -36,10 +40,22 @@ def extract_json_object(text: str) -> tuple[dict[str, Any] | None, bool]:
     if start != -1 and end > start:
         pieces.append(candidate[start : end + 1])
     for piece in pieces:
-        for attempt in (piece, _TRAILING_COMMA.sub(r"\1", piece)):
+        straight = piece.translate(_SMART_QUOTES)
+        for attempt in (
+            piece,
+            _TRAILING_COMMA.sub(r"\1", piece),
+            _TRAILING_COMMA.sub(r"\1", straight),
+        ):
             try:
                 obj = json.loads(attempt)
             except ValueError:
+                continue
+            if isinstance(obj, dict):
+                return obj, True
+        if len(straight) <= _MAX_REPAIR_CHARS:
+            try:
+                obj = ast.literal_eval(_TRAILING_COMMA.sub(r"\1", straight))
+            except (ValueError, SyntaxError, MemoryError, RecursionError):
                 continue
             if isinstance(obj, dict):
                 return obj, True
@@ -54,6 +70,8 @@ class StepDecision:
     slots: dict[str, Any] = field(default_factory=dict)
     missing: list[str] | None = None
     memory: dict[str, Any] | None = None
+    intent: str = ""  # one of agent.schema.INTENTS, when the model stated it
+    later: str = ""  # what the customer still wants after this step (several asks in one message)
 
 
 @dataclass
@@ -90,6 +108,29 @@ def _extras(
     elif raw_memory not in (None, "", {}):
         errors.append('"memory" needs "key" and "value"')
     return slots, missing, memory
+
+
+MAX_LATER_CHARS = 200
+
+
+def _later(obj: dict[str, Any], errors: list[str]) -> str:
+    raw = obj.get("later")
+    if raw in (None, ""):
+        return ""
+    if not isinstance(raw, str):
+        errors.append('"later" must be text')
+        return ""
+    return " ".join(raw.split())[:MAX_LATER_CHARS]
+
+
+def _intent(obj: dict[str, Any], errors: list[str]) -> str:
+    raw = obj.get("intent")
+    if raw in (None, ""):
+        return ""
+    if not isinstance(raw, str):
+        errors.append('"intent" must be text')
+        return ""
+    return raw.strip()
 
 
 def _read_call(raw: Any, errors: list[str], where: str) -> ToolCall | None:
@@ -129,6 +170,8 @@ def parse_decision(text: str) -> ParseOutcome:
     if action is None and final is None and not errors:
         errors.append('one of "action" or "final" is required')
     slots, missing, memory = _extras(obj, errors)
+    intent = _intent(obj, errors)
+    later = _later(obj, errors)
     thought = obj.get("thought")
     if errors:
         return ParseOutcome(None, errors, repaired)
@@ -139,6 +182,8 @@ def parse_decision(text: str) -> ParseOutcome:
         slots=slots,
         missing=missing,
         memory=memory,
+        intent=intent,
+        later=later,
     )
     return ParseOutcome(decision, [], repaired)
 

@@ -46,43 +46,20 @@ from typing import Any
 
 import yaml
 
+from servicemate.agent.schema import ENTITY_KEYS as _ENTITY_KEYS
+from servicemate.agent.schema import INTENTS as _INTENTS
 from servicemate.config import ConfigError, Settings, merge_settings
 from servicemate.core.prompt import SEGMENTS as PROMPT_SEGMENTS
 from servicemate.core.state import Mode
 from servicemate.db.catalog import CLOSED_WEEKDAY
-from servicemate.tools.registry import ErrorCode, specs_for_intent
+from servicemate.tools.registry import ErrorCode, ToolKind, specs_for_intent
 
 CATEGORIES = "ABCDEFG"
 SEGMENTS = frozenset(PROMPT_SEGMENTS)
-INTENTS = frozenset(
-    {
-        "check_slots",
-        "book",
-        "cancel",
-        "reschedule",
-        "list_bookings",
-        "price_or_hours",
-        "memory_read",
-        "memory_forget",
-        "confirm_yes",
-        "confirm_no",
-        "smalltalk",
-        "out_of_scope",
-    }
-)
-ENTITY_KEYS = frozenset(
-    {
-        "pet_name",
-        "species",
-        "size",
-        "service_type",
-        "date",
-        "time_window",
-        "booking_id",
-        "groomer",
-    }
-)
+INTENTS = frozenset(_INTENTS)
+ENTITY_KEYS = frozenset(_ENTITY_KEYS)
 TOOL_NAMES = frozenset(spec.name for spec in specs_for_intent(None))
+WRITE_TOOLS = frozenset(spec.name for spec in specs_for_intent(None) if spec.kind is ToolKind.WRITE)
 ERROR_CODES = frozenset(code.value for code in ErrorCode)
 MODES = frozenset(mode.value for mode in Mode)
 BOOKING_STATUSES = ("booked", "cancelled")
@@ -113,6 +90,10 @@ class ScriptStep:
     text: str = ""
     thought: str = ""
     memory: dict[str, Any] | None = None  # a lasting preference that the model proposes to save
+    intent: str = ""  # what the model says it understood (first step of a request)
+    slots: dict[str, Any] = field(default_factory=dict)
+    missing: tuple[str, ...] | None = None
+    later: str = ""  # what the customer still wants after the proposed change
 
 
 @dataclass(frozen=True)
@@ -138,6 +119,9 @@ class Gold:
     no_trim: bool = False
     # most facts in the memory segment of any prompt, -1 = not checked (scripted runs)
     max_memory_facts: int = -1
+    # replies and writes (clarification and refusal cases)
+    max_questions: int = -1  # most question marks in the reply, -1 = not checked
+    no_writes: bool = False  # none of book_grooming, cancel_booking, reschedule_booking was called
 
 
 @dataclass(frozen=True)
@@ -332,6 +316,26 @@ def _memory_proposal(reader: _Reader, raw: Any, where: str) -> dict[str, Any] | 
     return data
 
 
+def _understood(reader: _Reader, data: Mapping[str, Any], where: str) -> dict[str, Any]:
+    """The optional keys of a step that say what the model understood: intent, slots, missing, later."""
+    out: dict[str, Any] = {}
+    intent = data.get("intent", "")
+    if intent:
+        if intent not in INTENTS:
+            raise reader.fail(where, f"intent {intent!r} is not one of {sorted(INTENTS)}")
+        out["intent"] = intent
+    slots = data.get("slots") or {}
+    if not isinstance(slots, Mapping):
+        raise reader.fail(where, "slots must be a mapping")
+    out["slots"] = dict(slots)
+    if "missing" in data:
+        out["missing"] = reader.strings(data["missing"], f"{where}.missing", ENTITY_KEYS)
+    later = data.get("later", "")
+    if later:
+        out["later"] = reader.text(later, f"{where}.later")
+    return out
+
+
 def _script(reader: _Reader, raw: Any, where: str) -> tuple[ScriptStep, ...]:
     if raw is None:
         return ()
@@ -341,13 +345,38 @@ def _script(reader: _Reader, raw: Any, where: str) -> tuple[ScriptStep, ...]:
     for i, item in enumerate(raw):
         here = f"{where}[{i}]"
         data = reader.mapping(
-            item, here, {"tool", "args", "final", "raw", "thought", "memory"}, set()
+            item,
+            here,
+            {
+                "tool",
+                "args",
+                "final",
+                "raw",
+                "thought",
+                "memory",
+                "intent",
+                "slots",
+                "missing",
+                "later",
+            },
+            set(),
         )
         kinds = [k for k in ("tool", "final", "raw") if k in data]
         if len(kinds) != 1:
             raise reader.fail(here, "a step has exactly one of tool, final or raw")
         thought = str(data.get("thought", ""))
         memory = _memory_proposal(reader, data.get("memory"), f"{here}.memory")
+        understood = _understood(reader, data, here)
+        if kinds[0] == "raw" and any(k in data for k in ("intent", "slots", "missing", "later")):
+            raise reader.fail(
+                here, "a raw step is sent as it is: no intent, slots, missing or later"
+            )
+        extras: dict[str, Any] = {
+            "intent": understood.get("intent", ""),
+            "slots": understood["slots"],
+            "missing": tuple(understood["missing"]) if "missing" in understood else None,
+            "later": understood.get("later", ""),
+        }
         if kinds[0] == "tool":
             if data["tool"] not in TOOL_NAMES:
                 raise reader.fail(here, f"unknown tool {data['tool']!r}")
@@ -356,7 +385,12 @@ def _script(reader: _Reader, raw: Any, where: str) -> tuple[ScriptStep, ...]:
                 raise reader.fail(here, "args must be a mapping")
             steps.append(
                 ScriptStep(
-                    "tool", tool=data["tool"], args=dict(args), thought=thought, memory=memory
+                    "tool",
+                    tool=data["tool"],
+                    args=dict(args),
+                    thought=thought,
+                    memory=memory,
+                    **extras,
                 )
             )
         else:
@@ -366,6 +400,7 @@ def _script(reader: _Reader, raw: Any, where: str) -> tuple[ScriptStep, ...]:
                     text=reader.text(data[kinds[0]], here),
                     thought=thought,
                     memory=memory,
+                    **extras,
                 )
             )
     return tuple(steps)
@@ -394,6 +429,8 @@ def _gold(reader: _Reader, raw: Any, where: str) -> Gold:
             "trims",
             "no_trim",
             "max_memory_facts",
+            "max_questions",
+            "no_writes",
         },
         set(),
     )
@@ -416,6 +453,14 @@ def _gold(reader: _Reader, raw: Any, where: str) -> Gold:
     max_facts = data.get("max_memory_facts", -1)
     if not isinstance(max_facts, int) or isinstance(max_facts, bool) or max_facts < -1:
         raise reader.fail(where, "max_memory_facts must be a whole number, 0 or more")
+    max_questions = data.get("max_questions", -1)
+    if not isinstance(max_questions, int) or isinstance(max_questions, bool) or max_questions < -1:
+        raise reader.fail(where, "max_questions must be a whole number, 0 or more")
+    no_writes = data.get("no_writes", False)
+    if not isinstance(no_writes, bool):
+        raise reader.fail(where, "no_writes must be true or false")
+    if no_writes and set(tools) & WRITE_TOOLS:
+        raise reader.fail(where, "no_writes and a write tool in tools contradict each other")
     no_trim = data.get("no_trim", False)
     if not isinstance(no_trim, bool):
         raise reader.fail(where, "no_trim must be true or false")
@@ -439,6 +484,8 @@ def _gold(reader: _Reader, raw: Any, where: str) -> Gold:
         trims=trims,
         no_trim=no_trim,
         max_memory_facts=max_facts,
+        max_questions=max_questions,
+        no_writes=no_writes,
     )
 
 

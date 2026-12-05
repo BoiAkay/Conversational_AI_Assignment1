@@ -130,6 +130,7 @@ class ConversationState:
     history: list[dict[str, str]] = field(default_factory=list)  # verbatim {"role", "content"}
     token_ledger: list[dict[str, Any]] = field(default_factory=list)
     summarised_messages: int = 0  # how many history messages the rolling summary already covers
+    later: str = ""  # what the customer still wants after the change that waits for the yes
 
     def transition(self, target: Mode) -> None:
         if target == self.mode:
@@ -179,6 +180,7 @@ class ConversationState:
             "history": self.history,
             "token_ledger": self.token_ledger,
             "summarised_messages": self.summarised_messages,
+            "later": self.later,
         }
 
     @classmethod
@@ -201,6 +203,7 @@ class ConversationState:
             history=list(data.get("history") or []),
             token_ledger=list(data.get("token_ledger") or []),
             summarised_messages=int(data.get("summarised_messages", 0)),
+            later=str(data.get("later", "")),
         )
 
     def to_json(self) -> str:
@@ -246,6 +249,8 @@ def find_mentions(state: ConversationState, needles: Sequence[str]) -> list[str]
     if state.rolling_summary and hit(state.rolling_summary):
         found.append("rolling_summary")
     found += [f"slots.{k}" for k, v in state.slots.items() if hit(v)]
+    if state.later and hit(state.later):
+        found.append("later")
     found += [
         f"memory_candidates[{i}]"
         for i, c in enumerate(state.memory_candidates)
@@ -270,6 +275,8 @@ def scrub_state(state: ConversationState, needles: Sequence[str]) -> bool:
     slots = {k: v for k, v in state.slots.items() if not hit(v)}
     if len(slots) != len(state.slots):
         state.slots, changed = slots, True
+    if state.later and hit(state.later):
+        state.later, changed = "", True
     proposals = [
         c for c in state.memory_candidates if not hit((c.get("fact") or {}).get("value", ""))
     ]

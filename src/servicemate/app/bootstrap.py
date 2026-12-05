@@ -22,10 +22,12 @@ from servicemate.agent.protocol import (
     BASELINE_REPLY_PROTOCOL,
     REACT_PROTOCOL,
     build_system_text,
+    load_fewshot,
     load_persona,
 )
 from servicemate.agent.react import ReActAgent
-from servicemate.checks.verifier import ClaimVerifier
+from servicemate.checks.validators import StepValidator
+from servicemate.checks.verifier import ClaimGuard, ClaimVerifier
 from servicemate.clock import Clock, FrozenClock, SessionClock
 from servicemate.config import Settings, load_settings, make_llm_client
 from servicemate.core.budget import make_packer
@@ -129,15 +131,22 @@ def assemble(
     auditor: ForgetAuditor | None = None,
     short_term: ShortTermStrategy | None = None,
 ) -> App:
-    persona = load_persona(persona_path)
+    persona = load_persona(persona_path or settings.prompt.persona_file or None)
+    fewshot = load_fewshot(settings.prompt.fewshot_file, settings.prompt.fewshot)
     budget = settings.budget
     agent_cfg = AgentConfig(
         max_steps=settings.agent.max_steps,
         temperature=settings.agent.temperature,
         max_tokens=settings.agent.max_tokens,
+        recovery_rungs=settings.checks.recovery_rungs,
         retry_wait_s=settings.agent.tool_retry_wait_s,
         context_total=budget.context_total,
         reply_reserve=budget.reply_reserve,
+    )
+    validator = (
+        StepValidator(max_reply_chars=settings.checks.max_reply_chars)
+        if settings.checks.validators
+        else None
     )
     prompts = make_packer(
         budget.packer,
@@ -152,7 +161,8 @@ def assemble(
         prompts=prompts,
         logger=logger,
         config=agent_cfg,
-        system_text=build_system_text(persona, REACT_PROTOCOL),
+        system_text=build_system_text(persona, REACT_PROTOCOL, fewshot),
+        validator=validator,
         sleep=sleep,
     )
     baseline = BaselineAgent(
@@ -173,7 +183,7 @@ def assemble(
         logger=logger,
         clock=clock,
         router=IntentRouter(),
-        verifier=verifier,
+        verifier=verifier or ClaimGuard(logger, enforce=settings.checks.claim_verifier),
         config=ManagerConfig(
             agent=settings.agent.kind,
             recent_turn_pairs=settings.agent.recent_turn_pairs,
@@ -205,7 +215,7 @@ def build_app(
     persona_path: str | None = None,
     auditor: ForgetAuditor | None = None,
 ) -> App:
-    """Real wiring. Components that belong to M4 (the logger) must be supplied until it exists."""
+    """Real wiring: the caller supplies the tools, the stores and the logger (build_dev_app builds them from file names)."""
     owners = (
         ("tools", tools, "M2: db/ and tools/grooming.py"),
         ("state_store", state_store, "M3: core/state_store.py SQLite store"),
@@ -245,9 +255,11 @@ def build_dev_app(
     db_path: str | Path | None = None,
     state_db: str | Path | None = None,
     sleep: Any = time.sleep,
+    logger: AuditLogger | None = None,
 ) -> App:
-    """Real model, in-memory log; fake tools or the real SQLite tools (db_path); in-memory state and
-    memory or the SQLite stores (state_db), which keep the conversation and the memory between runs.
+    """Real model, in-memory log (or the given logger); fake tools or the real SQLite tools (db_path);
+    in-memory state and memory or the SQLite stores (state_db), which keep the conversation and the memory
+    between runs.
     """
     counter = make_counter(settings.llm.tokenizer)
     clock = SessionClock(session_date, settings.session.start_time)
@@ -276,7 +288,7 @@ def build_dev_app(
         tools=tools,
         states=states,
         memory=memory,
-        logger=ListLogger(),
+        logger=logger or ListLogger(),
         clock=clock,
         counter=counter,
         run_id=run_id,

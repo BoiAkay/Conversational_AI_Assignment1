@@ -107,6 +107,28 @@ class OptimisationSettings:
 
 
 @dataclass
+class ChecksSettings:
+    validators: bool = True  # check every model step (format, business rules) before it is used
+    recovery_rungs: int = 4  # 1 repair | 2 re-ask | 3 plain-text rescue | 4 safe reply
+    claim_verifier: bool = True  # replace a reply that claims a change no tool made
+    max_reply_chars: int = 700
+
+
+@dataclass
+class PromptSettings:
+    persona_file: str = ""  # "" = the built-in v1 text; prompts/system_v2.txt is the improved one
+    fewshot_file: str = "prompts/fewshot.json"
+    fewshot: int = 0  # how many few-shot examples go into the system prompt (0 = zero-shot)
+
+
+@dataclass
+class LogSettings:
+    dir: str = "logs"
+    free_text: str = "redacted"  # redacted: personal details removed | off: no free text at all
+    salt_env: str = "SERVICEMATE_LOG_SALT"
+
+
+@dataclass
 class Settings:
     budget: BudgetSettings = field(default_factory=BudgetSettings)
     memory: MemorySettings = field(default_factory=MemorySettings)
@@ -115,6 +137,9 @@ class Settings:
     confirmation: ConfirmationSettings = field(default_factory=ConfirmationSettings)
     session: SessionSettings = field(default_factory=SessionSettings)
     optimisations: OptimisationSettings = field(default_factory=OptimisationSettings)
+    checks: ChecksSettings = field(default_factory=ChecksSettings)
+    prompt: PromptSettings = field(default_factory=PromptSettings)
+    log: LogSettings = field(default_factory=LogSettings)
 
 
 def _merge(target: Any, values: Mapping[str, Any], path: str) -> None:

@@ -16,12 +16,18 @@ import csv
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from servicemate.app.bootstrap import build_dev_app
-from servicemate.config import ConfigError, Settings, make_llm_client, make_llm_config
+from servicemate.config import (
+    ConfigError,
+    Settings,
+    make_llm_client,
+    make_llm_config,
+    merge_settings,
+)
 from servicemate.core.manager import TurnResult
 from servicemate.llm.client import LLMClient
 from servicemate.llm.tokens import make_counter
@@ -59,6 +65,9 @@ class Variant:
     agent: str = "react"
     fast_path: bool = True
     tool_pruning: bool = True
+    overrides: dict[str, Any] = field(
+        default_factory=dict
+    )  # settings overrides, e.g. {"agent": {"temperature": 0.5}}
 
 
 @dataclass
@@ -136,9 +145,13 @@ def run_scenario(
     sleep: Callable[[float], None] = time.sleep,
 ) -> Run:
     cfg = copy.deepcopy(settings)
+    cfg.checks.claim_verifier = (
+        False  # the claim guard only watches: the model is measured as it is
+    )
     cfg.agent.kind = variant.agent
     cfg.optimisations.fast_path = variant.fast_path
     cfg.optimisations.tool_pruning = variant.tool_pruning
+    merge_settings(cfg, variant.overrides)
     backend = FakeBackend.seeded()
     app = build_dev_app(
         cfg,
@@ -643,6 +656,9 @@ OPTIMISE_VARIANTS = (
 )
 
 
+EXPERIMENTS = ("compare", "optimise", "verify", "prompts", "generation", "rungs")
+
+
 def preset(kind: str) -> tuple[str, list[Scenario], Sequence[Variant], bool]:
     """Title, scenarios, variants and whether to print the before/after changes."""
     if kind == "compare":
@@ -654,7 +670,37 @@ def preset(kind: str) -> tuple[str, list[Scenario], Sequence[Variant], bool]:
             OPTIMISE_VARIANTS,
             True,
         )
-    raise ValueError(f"unknown experiment '{kind}' (use compare or optimise)")
+    from servicemate.eval import effects  # imported here: effects uses the scenarios of this module
+
+    if kind == "verify":
+        return (
+            "Claim verifier without and with (Task 6, own improvement)",
+            effects.verify_scenarios(),
+            effects.VERIFY_VARIANTS,
+            True,
+        )
+    if kind == "prompts":
+        return (
+            "System prompt v1 and v2, zero-shot and few-shot (Task 2(a), 2(b))",
+            compare_scenarios(),
+            effects.PROMPT_VARIANTS,
+            True,
+        )
+    if kind == "generation":
+        return (
+            "Temperature of the agent (Task 2(d))",
+            compare_scenarios(),
+            effects.GENERATION_VARIANTS,
+            True,
+        )
+    if kind == "rungs":
+        return (
+            "Recovery ladder cut at rung 1, 2, 3 and 4 (Task 2(c))",
+            compare_scenarios(),
+            effects.RUNG_VARIANTS,
+            True,
+        )
+    raise ValueError(f"unknown experiment '{kind}' (use {', '.join(EXPERIMENTS)})")
 
 
 def run_experiment(
@@ -669,6 +715,7 @@ def run_experiment(
     sessions_per_day: float = 200,
     turns_per_session: float = 6,
     llm: LLMClient | None = None,
+    llm_for: LlmFor | None = None,
     sleep: Callable[[float], None] = time.sleep,
     write: Callable[[str], None] = print,
 ) -> int:
@@ -681,7 +728,7 @@ def run_experiment(
             raise ConfigError(f"unknown scenario {', '.join(unknown)}; known: {', '.join(known)}")
         scenarios = [s for s in scenarios if s.name in only]
     model = "scripted"
-    if llm is None:
+    if llm is None and llm_for is None:
         model = make_llm_config(settings, env).model  # ConfigError when a variable is missing
         llm = make_llm_client(settings, env, make_counter(settings.llm.tokenizer))
     client = llm
@@ -694,7 +741,7 @@ def run_experiment(
 
     runs = run_matrix(
         settings,
-        lambda scenario, variant, repeat: client,
+        llm_for or (lambda scenario, variant, repeat: client),
         scenarios,
         variants,
         repeats=repeats,

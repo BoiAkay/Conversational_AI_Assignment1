@@ -42,15 +42,13 @@ def with_turn(**turn):
 # -- the shipped files -------------------------------------------------------------------------
 def test_the_shipped_cases_have_the_planned_counts():
     cases = load_cases(CASES_DIR)
-    by_category = {c: [x for x in cases if x.category == c] for c in "DEFG"}
-    assert [len(by_category[c]) for c in "DEFG"] == [8, 5, 8, 6]
-    assert [sum(x.dev for x in by_category[c]) for c in "DEFG"] == [3, 2, 2, 2]
-    assert [x.id for x in cases] == (
-        [f"D{i}" for i in range(1, 9)]
-        + [f"E{i}" for i in range(1, 6)]
-        + [f"F{i}" for i in range(1, 9)]
-        + [f"G{i}" for i in range(1, 7)]
-    )
+    by_category = {c: [x for x in cases if x.category == c] for c in "ABCDEFG"}
+    assert [len(by_category[c]) for c in "ABCDEFG"] == [6, 5, 5, 8, 5, 8, 6]
+    assert [sum(x.dev for x in by_category[c]) for c in "ABCDEFG"] == [2, 2, 2, 3, 2, 2, 2]
+    assert len(cases) == 43 and sum(x.dev for x in cases) == 15  # the roadmap: 15 dev, 28 held out
+    assert [x.id for x in cases] == [
+        f"{c}{i}" for c, n in zip("ABCDEFG", [6, 5, 5, 8, 5, 8, 6]) for i in range(1, n + 1)
+    ]
 
 
 def test_every_turn_has_gold_labels_and_every_case_an_end_state():
@@ -90,7 +88,7 @@ def test_the_rule_cases_end_without_new_bookings():
 def test_filters_pick_category_and_dev_subset():
     assert len(load_cases(CASES_DIR, category="E")) == 5
     assert [c.id for c in load_cases(CASES_DIR, category="D", dev=True)] == ["D1", "D5", "D7"]
-    assert len(load_cases(CASES_DIR, dev=False)) == 18
+    assert len(load_cases(CASES_DIR, dev=False)) == 28
 
 
 # -- validation ----------------------------------------------------------------------------

@@ -219,7 +219,9 @@ def test_output_that_stays_invalid_ends_with_a_safe_reply(build, make_request, l
     agent, _ = build(["nope", "still nope"])
     result = agent.run(make_request("hi"))
     assert result.stop_reason == "invalid_output" and result.reply == SAFE_INVALID_OUTPUT
-    assert result.llm_calls == 2 and logger.of_type("recovery")[-1]["outcome"] == "failed"
+    assert result.llm_calls == 2
+    rungs = [(e["rung"], e["outcome"]) for e in logger.of_type("recovery")]
+    assert rungs == [(2, "failed"), (3, "skipped"), (4, "safe_reply")]
 
 
 def test_fenced_json_is_repaired_without_another_model_call(build, make_request, logger):

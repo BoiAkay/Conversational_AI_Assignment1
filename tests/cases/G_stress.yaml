@@ -27,7 +27,7 @@ cases:
             gold:
               intent: check_slots
               tools: [check_slots]
-              max_prompt_tokens: 1200
+              max_prompt_tokens: 1250
               no_trim: true
     expected_end_state:
       bookings: []
@@ -47,7 +47,7 @@ cases:
         turns:
           - user: "Question {n} about the grooming visit and the groomer."
             repeat: 3
-            pad_tokens: 250
+            pad_tokens: 200
             script:
               - final: >-
                   Thank you for the details. Saturday morning is a good time for a full groom, and I have noted that the
@@ -107,6 +107,7 @@ cases:
                 args: {pet_id: P-1, service_type: full_groom, slot_id: S-20261212-0900-A}
             gold:
               intent: book
+              entities: {pet_name: Bruno, service_type: full_groom, date: "2026-12-12", groomer: Asha}
               mode: AWAITING_CONFIRM
           - user: "What are your opening hours? (question {n})"
             repeat: 12

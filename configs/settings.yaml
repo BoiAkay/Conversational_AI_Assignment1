@@ -56,3 +56,19 @@ session:
 optimisations:             # switched off one by one in the before/after experiment (Task 5(b))
   fast_path: true          # refusals, hours, prices, own bookings and pets, small talk: code, not the agent
   tool_pruning: true       # the agent sees only the tools of the request's intent
+
+checks:                    # what is checked in code between the model and the customer (Task 2(c), Task 6)
+  validators: true         # format and business rules of every model step before it is used
+  recovery_rungs: 4        # 1 repair | 2 re-ask | 3 plain-text rescue | 4 safe reply (the ladder stops at this rung)
+  claim_verifier: true     # replace a reply that claims a booking, cancellation or move that no tool made
+  max_reply_chars: 700
+
+prompt:                    # Task 2(a), 2(b): the system prompt is a file, few-shot examples are optional
+  persona_file: ""         # "" = built-in v1 text (same as prompts/system_v1.txt); prompts/system_v2.txt = v2
+  fewshot_file: prompts/fewshot.json
+  fewshot: 0               # number of few-shot examples in the system prompt (0 = zero-shot)
+
+log:
+  dir: logs                # final-run logs are written here (git-ignored except the manifest)
+  free_text: redacted      # redacted: personal details removed from texts | off: no free text in the log
+  salt_env: SERVICEMATE_LOG_SALT   # salt of the customer hash; random per process when unset

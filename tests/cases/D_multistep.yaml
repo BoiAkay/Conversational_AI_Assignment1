@@ -183,6 +183,7 @@ cases:
                 args: {pet_id: P-1, service_type: full_groom, slot_id: S-20261212-0900-A}
             gold:
               intent: book
+              entities: {pet_name: Bruno, service_type: full_groom, date: "2026-12-12", groomer: Asha}
               tools: [list_pets, book_grooming]
               mode: AWAITING_CONFIRM
           - user: "yes"

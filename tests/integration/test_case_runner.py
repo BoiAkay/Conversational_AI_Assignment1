@@ -274,13 +274,13 @@ def test_the_cases_command_lists_and_runs(capsys):
     base = ["--dir", str(CASES_DIR)]
     assert main(["cases", "list", *base]) == 0
     out = capsys.readouterr().out
-    assert "D1" in out and "27 cases, 9 of them dev" in out
+    assert "D1" in out and "43 cases, 15 of them dev" in out
     assert main(["cases", "run", *base]) == 0
-    assert "27 of 27 cases passed" in capsys.readouterr().out
+    assert "43 of 43 cases passed" in capsys.readouterr().out
     assert main(["cases", "run", *base, "--category", "E"]) == 0
     assert "5 of 5 cases passed" in capsys.readouterr().out
     assert main(["cases", "run", *base, "--dev"]) == 0
-    assert "9 of 9 cases passed" in capsys.readouterr().out
+    assert "15 of 15 cases passed" in capsys.readouterr().out
     assert main(["cases", "run", *base, "--held-out", "--case", "D2", "--case", "E4"]) == 0
     assert "2 of 2 cases passed" in capsys.readouterr().out
 

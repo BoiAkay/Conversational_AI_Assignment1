@@ -24,6 +24,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from servicemate.agent.schema import TurnUnderstanding
 from servicemate.app.bootstrap import App, build_offline_app, make_memory_store
 from servicemate.clock import FrozenClock
 from servicemate.config import Settings, load_settings, merge_settings
@@ -31,11 +32,22 @@ from servicemate.core.state import find_mentions
 from servicemate.core.state_store import SqliteStateStore
 from servicemate.db import repo
 from servicemate.db.catalog import slot_id
-from servicemate.eval.cases import Case, Gold, Op, ScriptStep, SessionSpec, series_dates
+from servicemate.eval.cases import (
+    WRITE_TOOLS,
+    Case,
+    Gold,
+    Op,
+    ScriptStep,
+    SessionSpec,
+    series_dates,
+)
+from servicemate.eval.metrics import score_case, score_turn
 from servicemate.llm.client import LLMClient
 from servicemate.llm.tokens import HeuristicCounter
 from servicemate.memory.forget import ForgetAuditor, count_in_file
 from servicemate.memory.store import Fact
+from servicemate.observability.jsonl import TeeLogger
+from servicemate.observability.logger import AuditLogger, ListLogger
 from servicemate.testing.fakes import FakeLLM, act, final
 from servicemate.tools.faults import FaultInjector, SimulatedCrash
 from servicemate.tools.grooming import SqliteToolRegistry
@@ -60,6 +72,7 @@ class TurnOutcome:
     trim_segments: list[str] = field(default_factory=list)  # segments cut in some call of the turn
     prompt_text: str | None = None  # every prompt of the turn (scripted runs only)
     memory_facts: int = 0  # most facts in the memory segment of a prompt (scripted runs only)
+    understanding: TurnUnderstanding | None = None  # what the system understood in this turn
     problems: list[str] = field(default_factory=list)
 
 
@@ -84,7 +97,15 @@ def script_items(steps: Sequence[ScriptStep]) -> list[str]:
     """The replies of the model as the agent protocol writes them."""
     items = []
     for step in steps:
-        extras = {"memory": step.memory} if step.memory else {}
+        extras: dict[str, Any] = {"memory": step.memory} if step.memory else {}
+        if step.intent:
+            extras["intent"] = step.intent
+        if step.slots:
+            extras["slots"] = step.slots
+        if step.missing is not None:
+            extras["missing"] = list(step.missing)
+        if step.later:
+            extras["later"] = step.later
         if step.kind == "tool":
             items.append(act(step.tool, step.args, step.thought, **extras))
         elif step.kind == "final":
@@ -112,6 +133,13 @@ def check_turn(gold: Gold, outcome: TurnOutcome) -> list[str]:
     problems = []
     if gold.no_tools and outcome.tools:
         problems.append(f"expected no tool call, got {outcome.tools}")
+    wrote = sorted(set(outcome.tools) & WRITE_TOOLS)
+    if gold.no_writes and wrote:
+        problems.append(f"expected no change of data, the tools {wrote} were called")
+    if 0 <= gold.max_questions < outcome.reply.count("?"):
+        problems.append(
+            f"the reply asks {outcome.reply.count('?')} questions, at most {gold.max_questions} are allowed"
+        )
     if gold.tools and not _in_order(gold.tools, outcome.tools):
         problems.append(f"expected tools {list(gold.tools)} in this order, got {outcome.tools}")
     absent = [code for code in gold.errors if code not in outcome.errors]
@@ -170,6 +198,7 @@ class _Process:
         state_path: Path,
         live_llm: LLMClient | None,
         pending_script: list[str],
+        sink: AuditLogger | None = None,
     ) -> None:
         self.case = case
         self.state_path = state_path
@@ -181,6 +210,8 @@ class _Process:
         self.states = SqliteStateStore(state_path, self.clock)
         self.memory = make_memory_store(settings, state_path, self.clock, HeuristicCounter())
         self.fake = None if live_llm is not None else FakeLLM(pending_script)
+        if sink is not None and hasattr(sink, "use_clock"):
+            sink.use_clock(self.clock)
         self.app: App = build_offline_app(
             settings=settings,
             session_date=session.date,
@@ -189,6 +220,7 @@ class _Process:
             states=self.states,
             memory=self.memory,
             clock=self.clock,
+            logger=TeeLogger(ListLogger(), sink) if sink is not None else None,
             run_id=f"{case.id}/{session.id}",
             sleep=lambda seconds: None,
             auditor=ForgetAuditor(self.memory, self.states),
@@ -367,6 +399,7 @@ def run_case(
     settings: Settings | None = None,
     llm: LLMClient | None = None,
     workdir: str | Path | None = None,
+    sink: AuditLogger | None = None,
 ) -> CaseResult:
     """Play one case on fresh files. With ``llm`` the model is live, otherwise scripted."""
     base = settings or load_settings()
@@ -381,7 +414,8 @@ def run_case(
     try:
         for session in case.sessions:
             script = [item for turn in session.turns for item in script_items(turn.script)]
-            process = _Process(case, session, settings, db_path, state_path, llm, script)
+            process = _Process(case, session, settings, db_path, state_path, llm, script, sink)
+            turn_number = 0
             process.apply(session.setup)
             for turn in session.turns:
                 process.apply(turn.before)
@@ -399,7 +433,9 @@ def run_case(
                     outcome.reply = "(the process crashed)"
                     remaining = process.fake.unused if process.fake else []
                     process.close()
-                    process = _Process(case, session, settings, db_path, state_path, llm, remaining)
+                    process = _Process(
+                        case, session, settings, db_path, state_path, llm, remaining, sink
+                    )
                     outcome.problems.extend(check_turn(turn.gold, outcome))
                     continue
                 except AssertionError as exc:
@@ -409,11 +445,25 @@ def run_case(
                 outcome.route = turn_result.route
                 outcome.intent = turn_result.intent
                 outcome.mode = turn_result.mode
+                outcome.understanding = turn_result.understanding
                 outcome.llm_calls = turn_result.llm_calls
                 outcome.tools = [t.tool for t in turn_result.tool_trace]
                 outcome.errors = [t.error_code for t in turn_result.tool_trace if t.error_code]
                 _observe(outcome, process, events_before, calls_before)
                 outcome.problems.extend(check_turn(turn.gold, outcome))
+                turn_number += 1
+                if sink is not None:
+                    sink.event(
+                        "eval_turn",
+                        run_id=f"{case.id}/{session.id}",
+                        session_id=session.id,
+                        turn_id=turn_number,
+                        customer_id=case.customer,
+                        case_id=case.id,
+                        category=case.category,
+                        dev=case.dev,
+                        **score_turn(turn.gold, outcome),
+                    )
                 if process.fake is not None:
                     used = left_before - process.fake.remaining
                     if used != len(turn.script):
@@ -444,6 +494,8 @@ def run_case(
             process.close()
         if workdir is None:
             shutil.rmtree(folder, ignore_errors=True)
+    if sink is not None:
+        sink.event("eval_case", run_id=case.id, **score_case(case, result))
     return result
 
 
@@ -453,6 +505,7 @@ def run_cases(
     settings: Settings | None = None,
     llm_for: Callable[[Case], LLMClient] | None = None,
     workdir: str | Path | None = None,
+    sink: AuditLogger | None = None,
 ) -> list[CaseResult]:
     settings = settings or load_settings()
     return [
@@ -461,6 +514,7 @@ def run_cases(
             settings=settings,
             llm=llm_for(case) if llm_for else None,
             workdir=workdir,
+            sink=sink,
         )
         for case in cases
     ]

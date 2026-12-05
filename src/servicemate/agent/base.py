@@ -20,6 +20,9 @@ class AgentConfig:
     temperature: float = 0.0
     max_tokens: int = 300
     recovery_max_tokens: int = 250
+    recovery_rungs: int = (
+        2  # 1 repair | 2 re-ask | 3 plain-text rescue | 4 safe reply (settings: 4)
+    )
     retry_wait_s: float = 0.5
     context_total: int = 3000  # whole prompt plus reply
     reply_reserve: int = 400  # reserved for every call, even when max_tokens is lower
@@ -153,12 +156,13 @@ class AgentBase:
         temperature: float,
         log: BoundLogger,
         usage: Usage,
+        json_mode: bool = True,
     ) -> LLMResult:
         result = self._llm.complete(
             packed.messages,
             max_tokens=max_tokens,
             temperature=temperature,
-            response_format={"type": "json_object"},
+            response_format={"type": "json_object"} if json_mode else None,
         )
         usage.llm_calls += 1
         usage.prompt_tokens += result.prompt_tokens

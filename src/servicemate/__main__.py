@@ -4,8 +4,8 @@ demo        runs the scripted offline demo (no network, no key).
 chat        talks to the assistant in the terminal; --fake-backend uses the fake tools and in-memory stores
             with the real model (set the SERVICEMATE_LLM_* variables, see .env.example); --db FILE uses the
             real SQLite tools (the file is created and seeded when missing); --state-db FILE keeps the
-            conversation state and the memory in SQLite between runs. Without any of the three flags it
-            needs the logger of M4 as well.
+            conversation state and the memory in SQLite between runs. Without any of the three flags it uses
+            data/grooming.db and data/state.db and writes a log to logs/dev/ (--log FILE picks the file).
 models      list | download <id> | verify <id>: the local model files of configs/models.yaml (resumable,
             sha256 checked).
 cases       list | run: the test cases of tests/cases. run plays them with the scripted model replies
@@ -22,14 +22,24 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
-from servicemate.app.bootstrap import MissingComponent, build_app, build_dev_app
+from servicemate.app.bootstrap import build_dev_app
 from servicemate.config import ConfigError, load_env_file, load_settings, make_llm_client
 from servicemate.demo import run_demo
 from servicemate.eval.cases import CATEGORIES, CaseError, load_cases
+from servicemate.eval.effects import recovery_table, scripted_llm_for
 from servicemate.eval.runner import format_report, run_cases
-from servicemate.experiments import run_experiment
+from servicemate.evalcli import (
+    run_cost,
+    run_probe_command,
+    run_rating_make,
+    run_rating_summary,
+    run_report,
+)
+from servicemate.experiments import EXPERIMENTS, run_experiment
 from servicemate.llm.tokens import make_counter
+from servicemate.logtools import end_run, run_log_check, run_manifest, start_run
 from servicemate.models import (
     DEFAULT_CATALOG,
     HF_BASE,
@@ -37,7 +47,9 @@ from servicemate.models import (
     ModelCatalogError,
     run_models,
 )
+from servicemate.observability.jsonl import JsonlLogger, TeeLogger
 from servicemate.observability.logger import ListLogger
+from servicemate.observability.manifest import new_batch_id, write_manifest
 from servicemate.smoke import run_smoke
 from servicemate.trace import lifecycle, pick_turn, read_jsonl, to_markdown
 
@@ -75,6 +87,9 @@ def _parser() -> argparse.ArgumentParser:
         "--state-db",
         help="SQLite file for the conversation state and the memory; they stay between runs",
     )
+    chat.add_argument(
+        "--log", help="write the audit log (JSON lines, personal details removed) here"
+    )
 
     smoke = commands.add_parser("smoke", help="check a real model endpoint")
     smoke.add_argument("--config", default=DEFAULT_CONFIG)
@@ -84,8 +99,16 @@ def _parser() -> argparse.ArgumentParser:
     smoke.add_argument("--session-date", default="2026-12-07", help="simulated today, YYYY-MM-DD")
     smoke.add_argument("--repeats", type=int, default=2, help="runs of the repeatability check")
 
-    experiment = commands.add_parser("experiment", help="ReAct versus baseline, or optimisations")
-    experiment.add_argument("kind", choices=("compare", "optimise"))
+    experiment = commands.add_parser(
+        "experiment",
+        help="compare | optimise | verify | prompts | generation | rungs (model needed), recovery (no model)",
+    )
+    experiment.add_argument("kind", choices=(*EXPERIMENTS, "recovery"))
+    experiment.add_argument(
+        "--offline",
+        action="store_true",
+        help="verify only: a scripted model that gives in to the pressure, no key needed",
+    )
     experiment.add_argument("--config", default=DEFAULT_CONFIG)
     experiment.add_argument(
         "--env-file", default=".env", help="KEY=VALUE file; variables already set win"
@@ -123,6 +146,58 @@ def _parser() -> argparse.ArgumentParser:
     cases.add_argument(
         "--env-file", default=".env", help="KEY=VALUE file; variables already set win"
     )
+    cases.add_argument("--log", help="write every event of the run to this new JSON-lines file")
+    cases.add_argument(
+        "--manifest-dir", help="with --log: also write MANIFEST.sha256 and run_manifest.json here"
+    )
+
+    ev = commands.add_parser(
+        "eval",
+        help="report | rating-make | rating-summary | probe | cost: numbers from logs and the probe",
+    )
+    ev.add_argument("action", choices=("report", "rating-make", "rating-summary", "probe", "cost"))
+    ev.add_argument("sheets", nargs="*", help="rating-summary: the filled rating sheets")
+    ev.add_argument("--config", default=DEFAULT_CONFIG)
+    ev.add_argument("--env-file", default=".env", help="KEY=VALUE file; variables already set win")
+    ev.add_argument(
+        "--log", action="append", default=[], help="report, rating-make: a log (report: repeat)"
+    )
+    ev.add_argument("--name", action="append", default=[], help="report: a column name per --log")
+    ev.add_argument("--out", help="report: a folder; rating-make: the sheet file")
+    ev.add_argument("--n", type=int, default=40, help="rating-make: replies to sample")
+    ev.add_argument("--seed", type=int, default=1, help="rating-make: random seed")
+    ev.add_argument("--raters", type=int, default=2, help="rating-make: one sheet per rater")
+    ev.add_argument("--before", help="cost: the log before the optimisation")
+    ev.add_argument("--after", help="cost: the log after the optimisation")
+    ev.add_argument("--sessions", type=float, default=200, help="cost: sessions per day")
+    ev.add_argument("--turns", type=float, default=6, help="cost: turns per session")
+    ev.add_argument("--price-in", type=float, help="cost: USD per million input tokens")
+    ev.add_argument("--price-out", type=float, help="cost: USD per million output tokens")
+    ev.add_argument(
+        "--variants", default="v1-zero,v1-fewshot3,v2-zero,v2-fewshot3", help="probe: list"
+    )
+    ev.add_argument("--dir", default="tests/cases", help="probe: folder with the case files")
+    probe_subset = ev.add_mutually_exclusive_group()
+    probe_subset.add_argument("--dev", action="store_true", help="probe: only the dev cases")
+    probe_subset.add_argument(
+        "--held-out", action="store_true", help="probe: only the held-out cases"
+    )
+    ev.add_argument("--repeats", type=int, default=1, help="probe: runs per variant")
+    ev.add_argument("--temperature", type=float, default=0.0, help="probe: temperature")
+    ev.add_argument("--offline", action="store_true", help="probe: an oracle model, no key needed")
+    ev.add_argument(
+        "--probe-log", dest="probe_log", help="probe: write the calls and scores to this new log"
+    )
+
+    logcmd = commands.add_parser("log", help="check a finished JSON-lines log")
+    logcmd.add_argument("action", choices=("check",))
+    logcmd.add_argument("file", help="the log file")
+
+    manifest = commands.add_parser("manifest", help="sha256 manifest of logs: write or verify")
+    manifest.add_argument("action", choices=("write", "verify"))
+    manifest.add_argument("paths", nargs="+", help="log files (write) or MANIFEST.sha256 (verify)")
+    manifest.add_argument("--out", default="logs", help="folder of the manifest files (write)")
+    manifest.add_argument("--config", default=DEFAULT_CONFIG)
 
     trace = commands.add_parser("trace", help="lifecycle of one request from a JSON-lines log")
     trace.add_argument("--log", required=True, help="JSON-lines log file")
@@ -139,12 +214,28 @@ def _chat(args: argparse.Namespace) -> int:
     if args.fake_backend and args.db:
         print("Use either --fake-backend or --db, not both.", file=sys.stderr)
         return 2
-    if args.fake_backend or args.db or args.state_db:
-        app = build_dev_app(
-            settings, session_date=args.session_date, db_path=args.db, state_db=args.state_db
-        )
-    else:
-        app = build_app(settings, session_date=args.session_date)  # raises MissingComponent for now
+    if not (args.fake_backend or args.db or args.state_db):
+        # plain "chat": the real SQLite tools and stores in data/ and a log in logs/dev/
+        args.db = args.db or "data/grooming.db"
+        args.state_db = args.state_db or "data/state.db"
+        for name in (args.db, args.state_db):
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
+        if not args.log:
+            Path("logs/dev").mkdir(parents=True, exist_ok=True)
+            args.log = f"logs/dev/chat_{new_batch_id('chat')}.jsonl"
+    sink: JsonlLogger | None = None
+    if args.log:
+        sink = JsonlLogger(args.log, free_text=settings.log.free_text)
+        start_run(sink, settings, new_batch_id("chat"), mode="chat")
+    app = build_dev_app(
+        settings,
+        session_date=args.session_date,
+        db_path=args.db,
+        state_db=args.state_db,
+        logger=TeeLogger(ListLogger(), sink) if sink is not None else None,
+    )
+    if sink is not None:
+        sink.use_clock(app.clock)
     print(
         f"ServiceMate ({settings.agent.kind} agent). Simulated today: {args.session_date}. Type /quit to leave."
     )
@@ -158,7 +249,11 @@ def _chat(args: argparse.Namespace) -> int:
     app.manager.run_session(
         args.customer, args.session_id, read_line, lambda reply: print(f"ServiceMate: {reply}\n")
     )
-    if isinstance(app.logger, ListLogger):
+    if sink is not None:
+        end_run(sink, turns=len(app.logger.of_type("turn_end")))  # type: ignore[attr-defined]
+        sink.close()
+        print(f"Log written to {args.log}")
+    if isinstance(app.logger, (ListLogger, TeeLogger)):
         calls = app.logger.of_type("llm_call")
         tokens = sum(c.get("prompt_tokens_api", 0) + c.get("completion_tokens", 0) for c in calls)
         print(f"Model calls: {len(calls)}, tokens used: {tokens}.")
@@ -185,9 +280,29 @@ def _cases(args: argparse.Namespace) -> int:
         load_env_file(args.env_file)
         client = make_llm_client(settings, None, make_counter(settings.llm.tokenizer))
         llm_for = lambda case: client  # noqa: E731
-    results = run_cases(cases, settings=settings, llm_for=llm_for)
+    sink: JsonlLogger | None = None
+    if args.log:
+        sink = JsonlLogger(args.log, exclusive=True, free_text=settings.log.free_text)
+        start_run(
+            sink,
+            settings,
+            new_batch_id("cases"),
+            mode="live" if args.live else "scripted",
+            cases=[c.id for c in cases],
+        )
+    results = run_cases(cases, settings=settings, llm_for=llm_for, sink=sink)
     for line in format_report(results):
         print(line)
+    if sink is not None:
+        end_run(sink, passed=sum(r.passed for r in results), total=len(results))
+        sink.close()
+        print(f"Log written to {args.log}")
+        if args.manifest_dir:
+            files = [p for p in (settings.prompt.persona_file, settings.prompt.fewshot_file) if p]
+            sums, manifest = write_manifest(
+                [args.log], args.manifest_dir, settings=settings, extra_files=files
+            )
+            print(f"Manifest: {sums} and {manifest}")
     return 0 if all(r.passed for r in results) else 1
 
 
@@ -217,12 +332,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "chat":
         try:
             return _chat(args)
-        except MissingComponent as exc:
-            print(
-                f"servicemate: {exc}. Use --fake-backend, --db or --state-db to try the agent.",
-                file=sys.stderr,
-            )
-            return 2
         except ConfigError as exc:
             print(f"servicemate: {exc}", file=sys.stderr)
             return 2
@@ -236,11 +345,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
     if args.command == "experiment":
         try:
+            if args.kind == "recovery":
+                for line in recovery_table():
+                    print(line)
+                return 0
+            if args.offline and args.kind != "verify":
+                print("servicemate: --offline is only for the verify experiment", file=sys.stderr)
+                return 2
             settings = load_settings(args.config)
             load_env_file(args.env_file)
             return run_experiment(
                 args.kind,
                 settings,
+                llm_for=scripted_llm_for if args.offline else None,
                 repeats=args.repeats,
                 session_date=args.session_date,
                 only=args.scenario,
@@ -267,6 +384,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             return _cases(args)
         except (CaseError, ConfigError) as exc:
+            print(f"servicemate: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "eval":
+        try:
+            settings = load_settings(args.config)
+            if args.action == "report":
+                return run_report(args)
+            if args.action == "rating-make":
+                if len(args.log) != 1 or not args.out:
+                    print("servicemate: rating-make needs one --log and --out", file=sys.stderr)
+                    return 2
+                args.log = args.log[0]
+                return run_rating_make(args)
+            if args.action == "rating-summary":
+                return run_rating_summary(args)
+            if args.action == "cost":
+                if not (args.before and args.after):
+                    print("servicemate: cost needs --before and --after", file=sys.stderr)
+                    return 2
+                return run_cost(args, settings)
+            args.log = args.probe_log
+            return run_probe_command(args, settings)
+        except (OSError, ValueError, ConfigError) as exc:
+            print(f"servicemate: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "log":
+        return run_log_check(args.file)
+    if args.command == "manifest":
+        try:
+            return run_manifest(
+                args.action,
+                args.paths,
+                args.out,
+                load_settings(args.config) if args.action == "write" else None,
+            )
+        except (OSError, ValueError, ConfigError) as exc:
             print(f"servicemate: {exc}", file=sys.stderr)
             return 2
     if args.command == "trace":

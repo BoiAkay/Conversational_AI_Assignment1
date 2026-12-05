@@ -59,6 +59,8 @@ class AgentResult:
     slots_update: dict[str, Any] = field(default_factory=dict)
     missing: list[str] | None = None  # None = the model did not say
     memory_candidate: dict[str, Any] | None = None
+    intent: str = ""  # the intent label the model stated in its first step, "" when it gave none
+    later: str = ""  # what the customer still wants after the proposed change, "" when nothing
     last_error: dict[str, Any] | None = None
     llm_calls: int = 0
     prompt_tokens: int = 0
