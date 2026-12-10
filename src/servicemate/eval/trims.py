@@ -354,14 +354,14 @@ def stacked_bars_svg(turns: Sequence[TurnRow], title: str) -> str:
             out.append(
                 f'<text x="{x + bar / 2:.1f}" y="{height - bottom + 16}" text-anchor="middle">{row.turn}</text>'
             )
-    for value, colour, label in (
-        (PROMPT_TARGET, "#e69f00", "target 2,500"),
-        (CONTEXT_TOTAL - REPLY_RESERVE, "#cc0000", "prompt maximum 2,600"),
-    ):
+    for value, colour, label, shift in (
+        (PROMPT_TARGET, "#e69f00", "target 2,500", 15),
+        (CONTEXT_TOTAL - REPLY_RESERVE, "#cc0000", "prompt maximum 2,600", -4),
+    ):  # the two labels sit on opposite sides of their lines, the lines are 100 tokens apart
         out.append(
             f'<line x1="{left}" y1="{y(value):.1f}" x2="{width - right}" y2="{y(value):.1f}" '
             f'stroke="{colour}" stroke-width="1.5" stroke-dasharray="6 4"/>'
-            f'<text x="{width - right - 4}" y="{y(value) - 4:.1f}" text-anchor="end" fill="{colour}">{label}</text>'
+            f'<text x="{width - right - 4}" y="{y(value) + shift:.1f}" text-anchor="end" fill="{colour}">{label}</text>'
         )
     out.append(
         f'<text x="{left + plot_w / 2}" y="{height - bottom + 38}" text-anchor="middle">Turn</text>'
