@@ -19,7 +19,7 @@ python3 -m venv .venv
 PYTHONPATH=src .venv/bin/python -m servicemate demo # scripted offline demo, exit code 0
 ```
 
-`make setup`, `make test`, `make lint` and `make demo` do the same (the Makefile also has `cases`, `final-run`, `check-log`, `report-numbers`, `experiments` and `probe`). After `pip install -e .` the
+`make setup`, `make test`, `make lint` and `make demo` do the same (the Makefile also has `cases`, `final-run`, `check-log`, `report-numbers`, `experiments`, `probe` and `trim`; `CONFIG=...` picks the settings file of `cases`, `final-run`, `experiments` and `probe`). After `pip install -e .` the
 `PYTHONPATH=src` prefix is not needed.
 
 The demo books Bruno's full groom for Saturday 12 December 2026 (the simulated today is Monday 7
@@ -117,6 +117,26 @@ python -m servicemate eval report --log logs/run.jsonl --out results       # eve
 
 The metrics, the experiments, the rating sheet, the cost worksheet and the order of the final run are in
 `docs/evaluation.md`; the log format is in `docs/log_schema.md`.
+
+## The run behind the report
+
+The report uses one run (decision D20 in `docs/decisions.md`): the Gemini run on all 43 cases made in
+Prayogshala on 8 Dec 2026, with `make final-run CONFIG=configs/settings_model_a.yaml LOG=logs/t5_model_a.jsonl
+MANIFEST_DIR=logs/t5_a`. Its log is `logs/t5_model_a.jsonl` and is never edited. Every number of the report is
+rebuilt from the committed logs without a key; `docs/evaluation.md` ("Where each number of the report comes
+from") lists the command and the file for each one. Examples:
+
+```bash
+make check-log LOG=logs/t5_model_a.jsonl MANIFEST_DIR=logs/t5_a   # manifest OK; the log check names two synthetic pet names (D20)
+python -m servicemate trace --log logs/t5_model_a.jsonl --case F1 --session s1 --turn 1   # Task 1(d), tokens per step
+make trim LOG=logs/t5_model_a.jsonl TRIM_OUT=results/task6_live    # Task 6: what was cut, stress cases against their gold
+python -m servicemate cases run --category G --log logs/task6/g_scripted.jsonl --manifest-dir logs/task6   # the stress cases, no key
+python -m servicemate eval rating-summary results/rating/rating_rater1.csv results/rating/rating_rater2.csv  # Task 7(a)
+```
+
+Known limits of that run, all in D20: its manifest has no git commit (the lab copy was not a checkout), two
+log records hold a synthetic pet name in a memory key (fixed in the code afterwards, a log is never rewritten),
+and the thinking tokens of Gemini are not in its token and cost figures (they are a lower bound).
 
 A case passes when every turn matches its gold labels (tools called, tool error codes, state, words in the
 reply, and for F and G the prompt size, the cuts, the words in the prompt), the memory after each session is

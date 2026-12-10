@@ -137,3 +137,28 @@ whole category fit into one rating sitting, and every category counts about the 
 4. `make report-numbers LOG=logs/final_run_<id>.jsonl` (tables in `results/`).
 5. `make experiments`, `make probe`, the rating sheets, the cost worksheet; commit logs, manifest and
    results; quote only numbers that these commands print.
+
+The report uses the run described in decision D20 instead of a new `make final-run`: the Gemini run of
+8 Dec 2026, made with `make final-run CONFIG=configs/settings_model_a.yaml LOG=logs/t5_model_a.jsonl
+MANIFEST_DIR=logs/t5_a`. `make check-log LOG=logs/t5_model_a.jsonl MANIFEST_DIR=logs/t5_a` finds the two
+synthetic pet names that D20 names; the manifest check is OK.
+
+## Where each number of the report comes from
+
+| Report part | Numbers | Files | Command (no key needed unless it says so) |
+|---|---|---|---|
+| Final run, Task 5(a) | cases passed 22 of 43, end state 88.4%, tokens, calls, latency, cost per 100 turns | `logs/t5_model_a.jsonl`, its console, `logs/t5_a/`; `results/task5_compare/` | made in the lab with a key; `eval report --log ... --name ... --out results/task5_compare` |
+| Model B and the optimisation, Task 5(a)(b) | local Qwen 14B, optimisations on and off | `logs/t5_model_b.jsonl`, `logs/t5_model_b_noopt.jsonl`, `results/task5_opt/`, `results/task5_b/` | `eval report` over the two logs |
+| Monthly cost, Task 5(c) | k, P, O, prices, local GPU | `docs/task5_model_cost.md` | `eval cost --before A.jsonl --after B.jsonl ...` and the formulas of the document |
+| Prompt v1 and v2, few-shot, Task 2(a)(b) | success, tool accuracy, tokens | `logs/exp/prompts.txt`, `results/exp/prompts.csv` | `experiment prompts --csv ...` (Qwen 14B, lab, 9 Dec) |
+| Understanding probe, Task 2(b) | intent accuracy, slot F1, clarification | `logs/exp/probe.jsonl`, `logs/exp/probe.txt` | `eval probe --dev --probe-log ...` (Qwen 14B) |
+| Recovery ladder, Task 2(c) | success per rung, extra calls | `logs/exp/rungs.txt`, `results/exp/rungs.csv`, `logs/exp/recovery.txt` | `experiment rungs` (model), `experiment recovery` (no model) |
+| Temperature, Task 2(d) | success, tool accuracy, seconds | `logs/exp/generation.txt`, `results/exp/generation.csv` | `experiment generation --csv ...` |
+| ReAct against baseline, Task 3(c) | success, calls, tokens | `logs/exp/compare.txt`, `results/exp/compare.csv` | `experiment compare --csv ...` |
+| Failures and restart, Task 3(d) | pass or fail | `tests/integration/test_sqlite_flows.py`, `tests/integration/test_manager_flows.py`, `tests/unit/test_sqlite_tools.py` | `make test` |
+| Short-term, long-term memory and packers, Task 4 | tokens, memory correct, forget residue | `results/task4_F/`, `results/task4_G/`, `logs/mem/*.jsonl` | `eval report --log logs/mem/base_F.jsonl --name base --log ... --out results/task4_F` (Qwen 14B, 9 Dec) |
+| What is cut per call and turn, stress cases, Task 6 | prompt tokens, headroom, cuts, expected against actual | `results/task6_live/` (Gemini run), `results/task6_scripted/` and `logs/task6/` (scripted, deterministic) | `make trim LOG=... TRIM_OUT=...`; `cases run --category G --log logs/task6/g_scripted.jsonl --manifest-dir logs/task6` |
+| Own improvement, claim guard, Task 6 | false claims, success | `logs/exp/verify_offline.txt`, `results/exp/verify_offline.csv` | `experiment verify --offline` (scripted model) |
+| Lifecycle of a request, Task 1(d) | prompt and completion tokens per step | `logs/t5_model_a.jsonl`, case F1 | `trace --log logs/t5_model_a.jsonl --case F1 --session s1 --turn 1` |
+| Quality of the replies, Task 7(a) | means, share of 4 or 5, kappa | `results/rating/` | `eval rating-summary results/rating/rating_rater1.csv results/rating/rating_rater2.csv` |
+| Failure analysis, Task 7(b) | what went wrong, at which step | record numbers (`seq`) of `logs/t5_model_a.jsonl` | `grep` the `seq` in the log, or `trace` |
