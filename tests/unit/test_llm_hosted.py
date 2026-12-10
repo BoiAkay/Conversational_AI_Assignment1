@@ -107,6 +107,22 @@ def test_reasoning_effort_is_sent_only_when_set():
     assert "reasoning_effort" not in json.loads(transport.calls[1]["body"])
 
 
+def test_hidden_thinking_tokens_count_as_output_tokens():
+    payload = {
+        "choices": [{"message": {"content": "pong"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 160},
+    }
+    client, _ = make_client(
+        ScriptedTransport((200, {}, json.dumps(payload).encode())),
+        price_in_per_m=1.0,
+        price_out_per_m=2.0,
+    )
+    result = client.complete(MESSAGES, max_tokens=10, temperature=0)
+    assert (result.prompt_tokens, result.completion_tokens) == (100, 60)
+    assert result.cost_usd == pytest.approx(100 / 1e6 * 1.0 + 60 / 1e6 * 2.0)
+    assert result.raw_usage["completion_tokens"] == 5  # the provider's own number stays visible
+
+
 def test_missing_usage_falls_back_to_estimates_and_is_flagged():
     client, _ = make_client(ScriptedTransport(reply(text="x" * 70, usage=False)))
     result = client.complete(MESSAGES, max_tokens=10, temperature=0)

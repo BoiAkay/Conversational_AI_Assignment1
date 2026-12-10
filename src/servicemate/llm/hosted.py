@@ -170,6 +170,11 @@ class OpenAICompatClient:
         if not reported:
             prompt_tokens = self._counter.count(messages)
             completion_tokens = self._counter.count(content)
+        total = usage.get("total_tokens")
+        if reported and isinstance(total, int) and total > prompt_tokens + completion_tokens:
+            completion_tokens = (
+                total - prompt_tokens
+            )  # Gemini bills hidden thinking tokens as output
         cost = (
             prompt_tokens / 1e6 * cfg.price_in_per_m + completion_tokens / 1e6 * cfg.price_out_per_m
         )
