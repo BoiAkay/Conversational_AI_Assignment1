@@ -33,7 +33,20 @@ EVENT_TYPES = (
     "eval_case",
 )
 
-REDACTED_FIELDS = ("text", "reply", "user_text", "tool_args", "thought", "drafted")
+# every field that can carry text written by the customer or by the model (a memory key and a validator
+# message both repeat what the customer said, including a pet name)
+REDACTED_FIELDS = (
+    "text",
+    "reply",
+    "user_text",
+    "tool_args",
+    "thought",
+    "drafted",
+    "key",
+    "keys",
+    "errors",
+    "warnings",
+)
 
 
 @runtime_checkable

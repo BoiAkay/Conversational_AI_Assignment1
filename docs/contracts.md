@@ -95,7 +95,8 @@ class MemoryStore(Protocol):
 
 `AuditLogger.event(event_type, **fields)`. The real writer (`JsonlLogger`) adds `seq`, `ts_wall` and
 `ts_sim`, replaces `customer_id` by a salted hash, and redacts personal data in the fields named in
-`REDACTED_FIELDS` (`text`, `reply`, `user_text`, `tool_args`, `thought`, `drafted`). Modules always emit
+`REDACTED_FIELDS` (`text`, `reply`, `user_text`, `tool_args`, `thought`, `drafted`, `key`, `keys`, `errors`,
+`warnings`). Modules always emit
 the fixed fields `run_id`, `session_id`, `turn_id`, `customer_id` through `BoundLogger`. The full list of
 fields, the checker and the manifest are in `docs/log_schema.md`.
 

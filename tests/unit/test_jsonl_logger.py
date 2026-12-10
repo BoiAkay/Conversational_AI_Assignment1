@@ -74,6 +74,31 @@ def test_only_the_free_text_fields_are_redacted(tmp_path):
     assert {"text", "reply", "user_text", "tool_args", "thought"} <= set(REDACTED_FIELDS)
 
 
+def test_memory_keys_and_validator_messages_repeat_the_customer_and_are_redacted_too(tmp_path):
+    logger = make(tmp_path, redactor=Redactor(pets=["Bruno"]))
+    message = 'check_slots: "pet_id" is "Bruno", use an id from list_pets such as P-1'
+    logger.event("memory_op", op="propose", key="Bruno has sensitive skin", kind="pet")
+    logger.event("memory_op", op="save", key="bruno_has_sensitive_skin", kind="pet")
+    logger.event("memory_op", op="forget", keys=["time_preference", "Bruno_fear"], removed=2)
+    logger.event(
+        "validation",
+        ok=False,
+        errors=[message],
+        warnings=["Bruno: 2026-12-13 is a Sunday, the centre is closed"],
+    )
+    logger.event("recovery", rung=2, errors=["pet_id is Bruno"])
+    logger.close()
+    propose, save, forget, validation, recovery = lines(tmp_path / "run.jsonl")
+    assert propose["key"] == "[PET] has sensitive skin"
+    assert save["key"] == "[PET]_has_sensitive_skin" and save["op"] == "save"
+    assert forget["keys"] == ["time_preference", "[PET]_fear"] and forget["removed"] == 2
+    assert validation["errors"] == [message.replace("Bruno", "[PET]")]
+    assert validation["warnings"] == ["[PET]: 2026-12-13 is a Sunday, the centre is closed"]
+    assert recovery["errors"] == ["pet_id is [PET]"]
+    assert {"key", "keys", "errors", "warnings"} <= set(REDACTED_FIELDS)
+    assert b"bruno" not in (tmp_path / "run.jsonl").read_bytes().lower()
+
+
 def test_the_file_is_plain_ascii_even_for_other_scripts(tmp_path):
     logger = make(tmp_path)
     logger.event(

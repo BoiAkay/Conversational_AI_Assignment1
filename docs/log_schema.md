@@ -58,9 +58,11 @@ Names in the roadmap (Appendix B) map to these: `text_redacted` is `text`, `tool
 
 ## What is removed before a line is written
 
-`observability/redact.py` replaces, in `text`, `reply`, `user_text`, `tool_args`, `thought` and `drafted`:
+`observability/redact.py` replaces, in `text`, `reply`, `user_text`, `tool_args`, `thought`, `drafted`, `key`,
+`keys`, `errors` and `warnings` (the last four repeat what the customer said, for example a memory key such as
+`bruno_sensitive_skin` or a validator message that quotes a pet name):
 e-mail addresses, phone numbers, card numbers, street addresses, PIN codes, customer ids and the names of
-customers and pets. Dates, slot ids, booking ids, pet ids and prices stay, so a number can still be traced.
+customers and pets (also when an underscore joins the name to other words). Dates, slot ids, booking ids, pet ids and prices stay, so a number can still be traced.
 A payment detail typed by a customer is replaced already in the stored conversation text, so it is in no log.
 
 With `log.free_text: off` in `configs/settings.yaml` no text is kept at all: only its length and a salted

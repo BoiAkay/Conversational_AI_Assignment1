@@ -1,6 +1,7 @@
 """Redaction of personal details before anything is written to the log (Task 4(d), contract C3).
 
-What is removed from the free-text fields of an event (text, reply, user_text, tool_args, thought):
+What is removed from the free-text fields of an event (REDACTED_FIELDS: text, reply, user_text, tool_args,
+thought, drafted, key, keys, errors, warnings):
 
   * e-mail addresses, phone numbers, payment card numbers, street addresses, PIN codes
   * customer ids (C-101): the log keeps only a salted hash in `customer_hash`
@@ -49,7 +50,12 @@ def _name_pattern(names: Iterable[str]) -> re.Pattern[str] | None:
     words = sorted({n.strip() for n in names if n and len(n.strip()) >= 3}, key=len, reverse=True)
     if not words:
         return None
-    return re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b", re.IGNORECASE)
+    # not \b: an underscore is a word character, so \b would miss a name inside a memory key such as
+    # bruno_sensitive_skin
+    return re.compile(
+        r"(?<![A-Za-z])(?:" + "|".join(re.escape(w) for w in words) + r")(?![A-Za-z])",
+        re.IGNORECASE,
+    )
 
 
 class Redactor:

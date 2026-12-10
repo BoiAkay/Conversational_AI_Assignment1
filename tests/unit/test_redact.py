@@ -40,6 +40,18 @@ def test_names_of_owners_and_pets_are_replaced_case_insensitively():
     assert Redactor().text("Bruno") == "Bruno"  # no names known, none removed
 
 
+def test_a_name_glued_to_other_words_by_an_underscore_is_still_a_name():
+    redactor = Redactor(owners=["Anita Rao"], pets=["Bruno"])
+    assert redactor.text("bruno_has_sensitive_skin") == "[PET]_has_sensitive_skin"
+    assert redactor.text("skin_of_bruno") == "skin_of_[PET]"
+    assert redactor.text("anita_rao_prefers_mornings") == "[NAME]_[NAME]_prefers_mornings"
+    assert redactor.scan("bruno_has_sensitive_skin") == ["pet_name"]
+    assert redactor.text("preferred_time_and_groomer") == "preferred_time_and_groomer"
+    assert (
+        redactor.text("brunos_toys and unbruno") == "brunos_toys and unbruno"
+    )  # letters on a side
+
+
 def test_the_default_redactor_knows_the_synthetic_data_of_the_centre():
     redactor = Redactor.default(extra_owners=["Zed Quark"], extra_pets=["Fluffy"])
     assert redactor.text("Vikram Shah and Max, Coco, Milo, Fluffy, Zed") == (
