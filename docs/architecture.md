@@ -8,12 +8,14 @@ Source of the figure: [figures/architecture.mmd](figures/architecture.mmd). Rend
 
 ![ServiceMate architecture](figures/architecture.png)
 
-Figure 1. ServiceMate architecture with the real file and function names. Green boxes are implemented
-in this repository. Yellow dashed boxes are interfaces that are defined here (contracts C1 to C5 in
-[contracts.md](contracts.md)); the real module is built by the member named in brackets (M2 tools and
-database, M3 state and memory, M4 log and checks) and a fake in `src/servicemate/testing/fakes.py`
-stands in until it lands. Boxes marked M2 to M4 must be redrawn with their real file names once those
-modules are merged.
+Figure 1. ServiceMate architecture with the real file and function names. Blue: the user interface. Green:
+the turn logic (conversation manager, router, workflows, agent with its step protocol, checks and recovery
+ladder, the context budget manager, the short-term memory strategies and the LLM client). Yellow cylinders:
+the stores (conversation state, memory, database). Purple: the tools with the confirmation gate, the claim
+guard, the audit log and the evaluation code. Solid arrows are calls and data flow; dotted arrows are
+logging, the claim check and the evaluation runs. Every box is implemented in this repository; the
+contracts C1 to C5 ([contracts.md](contracts.md)) are the interfaces between them, and the fakes in
+`src/servicemate/testing/fakes.py` stand in for them in the offline tests.
 
 How a turn runs: the user interface calls `ConversationManager.handle_turn()`. The manager loads the
 conversation state and the customer's memory, asks `IntentRouter.route()` which pattern fits, and then
