@@ -38,7 +38,15 @@ def write(tmp_path, text):
 
 # -- settings ------------------------------------------------------------------
 def test_the_shipped_yaml_documents_the_defaults():
-    assert load_settings(SETTINGS_FILE) == load_settings()
+    shipped, defaults = load_settings(SETTINGS_FILE), load_settings()
+    assert (
+        shipped.llm.price_in_per_m > 0 and shipped.llm.price_out_per_m > 0
+    )  # set for the chosen model
+    shipped.llm.price_in_per_m, shipped.llm.price_out_per_m = (
+        defaults.llm.price_in_per_m,
+        defaults.llm.price_out_per_m,
+    )
+    assert shipped == defaults
 
 
 def test_the_budget_adds_up_to_the_three_thousand_token_limit():

@@ -35,8 +35,8 @@ llm:
   send_temperature: true
   reasoning_effort: ""     # "" sends nothing; reasoning models: hidden thinking counts against max_tokens and can empty a reply
   seed: null
-  price_in_per_m: 0.0      # USD per 1M input tokens, fill in from the provider page on the day of measurement
-  price_out_per_m: 0.0     # USD per 1M output tokens
+  price_in_per_m: 0.30     # USD per 1M input tokens of gemini-3.5-flash-lite, paid Standard tier, text (Google price page, read 2026-12-05); change with the model
+  price_out_per_m: 2.50    # USD per 1M output tokens of the same model, thinking tokens included
   tokenizer: heuristic     # heuristic | tiktoken[:encoding] | hf:<model id>
 
 agent:
