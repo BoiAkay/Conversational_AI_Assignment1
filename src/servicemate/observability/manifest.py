@@ -49,7 +49,10 @@ def config_hash(settings: Settings) -> str:
 
 
 def git_info(cwd: str | Path | None = None) -> dict[str, Any]:
-    """The commit of the code and whether the working tree has uncommitted changes."""
+    """The commit of the code and whether a tracked file has uncommitted changes.
+
+    Untracked files do not count: the log of the run itself is one, and it would make every run dirty.
+    """
 
     def run(*args: str) -> str | None:
         try:
@@ -61,7 +64,7 @@ def git_info(cwd: str | Path | None = None) -> dict[str, Any]:
         return done.stdout.strip()
 
     commit = run("rev-parse", "--short=12", "HEAD")
-    status = run("status", "--porcelain")
+    status = run("status", "--porcelain", "--untracked-files=no")
     return {
         "git_commit": commit or "unknown",
         "git_dirty": bool(status) if status is not None else None,

@@ -73,4 +73,6 @@ patterns to a finished file and reports anything that is left.
 
 `MANIFEST.sha256` lists `sha256  name` of every log and of the prompt files, one per line, names relative to
 the manifest folder. `run_manifest.json` adds commit, `git_dirty`, config hash, batch ids, event counts and
-sizes. `manifest verify` fails when a byte of a listed file has changed. Commit both files with the log.
+sizes. `git_dirty` is true when a tracked file differs from the commit; new files, such as the log of the
+run itself, do not count (`null`: the folder is not a git checkout, as in the lab copy of 8 Dec 2026).
+`manifest verify` fails when a byte of a listed file has changed. Commit both files with the log.

@@ -1,4 +1,8 @@
 import json
+import shutil
+import subprocess
+
+import pytest
 
 from servicemate.config import Settings, load_settings
 from servicemate.observability.jsonl import JsonlLogger
@@ -91,6 +95,26 @@ def test_git_info_outside_a_repository_says_unknown(tmp_path):
     info = git_info(tmp_path)
     assert info["git_commit"] == "unknown" or len(info["git_commit"]) == 12
     assert set(info) == {"git_commit", "git_dirty"}
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_git_info_counts_changes_to_tracked_files_but_not_the_log_of_the_run(tmp_path):
+    def git(*args):
+        who = ["-c", "user.name=Test", "-c", "user.email=test@example.test"]
+        subprocess.run(["git", *who, *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / "code.py").write_text("one\n")
+    git("add", "code.py")
+    git("commit", "-q", "-m", "first")
+    info = git_info(tmp_path)
+    assert info["git_dirty"] is False and len(info["git_commit"]) == 12
+    (tmp_path / "run.jsonl").write_text("{}\n")  # the log of the run is a new, untracked file
+    assert git_info(tmp_path)["git_dirty"] is False
+    (tmp_path / "code.py").write_text(
+        "two\n"
+    )  # a tracked file that is no longer what was committed
+    assert git_info(tmp_path)["git_dirty"] is True
 
 
 def test_log_summary_counts_events_models_and_batches(tmp_path):
