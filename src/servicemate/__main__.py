@@ -15,6 +15,7 @@ smoke       checks a real model endpoint: connection, token usage, the 3,000-tok
 experiment  compare: ReAct against the baseline (Task 3(c)); optimise: the optimisations off and on
             (Task 5(b)). Runs the real model against fake tools and prints the tables.
 trace       prints the lifecycle of one request from a JSON-lines log (Task 1(d)).
+package     builds <BITS_ID>_V26_MP1.zip: report.pdf and the repository at the assignment-1 tag, after checks.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ from servicemate.observability.jsonl import JsonlLogger, TeeLogger
 from servicemate.observability.logger import ListLogger
 from servicemate.observability.manifest import new_batch_id, write_manifest
 from servicemate.smoke import run_smoke
+from servicemate.submission import DEFAULT_TAG, DEFAULT_VARIANT, run_package
 from servicemate.trace import lifecycle, pick_turn, read_jsonl, to_markdown
 
 DEFAULT_CONFIG = "configs/settings.yaml"
@@ -225,6 +227,19 @@ def _parser() -> argparse.ArgumentParser:
     trace.add_argument("--case", help="test case id of a log of many cases, for example F1")
     trace.add_argument("--session", help="session id (default: the turn with the most model calls)")
     trace.add_argument("--turn", type=int, help="turn number within the session")
+
+    package = commands.add_parser(
+        "package", help="submission ZIP: report.pdf and the repository at a tag, after checks"
+    )
+    package.add_argument("--bits-id", required=True, help="BITS ID of the uploader, 2025AA05064")
+    package.add_argument("--report", required=True, help="the final report PDF")
+    package.add_argument("--repo", default=".", help="the git repository (default: this folder)")
+    package.add_argument(
+        "--tag", default=DEFAULT_TAG, help="the tag to copy (default: assignment-1)"
+    )
+    package.add_argument("--variant", default=DEFAULT_VARIANT, help="default: V26")
+    package.add_argument("--out", default="dist", help="folder of the ZIP (default: dist)")
+    package.add_argument("--check-only", action="store_true", help="run the checks, write nothing")
     return parser
 
 
@@ -455,6 +470,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (OSError, ValueError) as exc:
             print(f"servicemate: {exc}", file=sys.stderr)
             return 2
+    if args.command == "package":
+        return run_package(args)
     parser.print_usage(sys.stderr)
     return 2
 

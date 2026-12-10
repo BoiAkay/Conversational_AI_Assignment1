@@ -144,6 +144,22 @@ exactly the expected one, nothing forgotten is left in any store or file, and th
 end state without duplicates. The format is described at the top of `src/servicemate/eval/cases.py` and in
 `docs/memory_and_budget.md`.
 
+## The submission ZIP
+
+The LMS takes one ZIP named `<BITS_ID>_V26_MP1.zip` (the BITS ID of the member who uploads it) with the PDF report and
+a copy of the repository at the `assignment-1` tag. After the tag is created and pushed:
+
+```bash
+make package BITS_ID=2025AA05064 REPORT=path/to/report.pdf CHECK=--check-only   # checks only, writes nothing
+make package BITS_ID=2025AA05064 REPORT=path/to/report.pdf                      # writes dist/2025AA05064_V26_MP1.zip
+```
+
+The copy comes from the tag, never from the working tree. The build stops when the tag is missing, the report is
+not a PDF, a file the assignment names is missing from the tag (README.md, .env.example, the requirements, the test
+cases, prompts, configs, docs, a log), a `.env` file or a key-shaped text is in the tag. It only warns when HEAD is
+ahead of the tag or tracked files have uncommitted changes (they are not in the ZIP). The same tag and report give
+the same bytes (`sha256` is printed). Source: `src/servicemate/submission.py`.
+
 ## How a turn works
 
 ```mermaid

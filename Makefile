@@ -5,10 +5,12 @@ LOGDIR ?= logs
 MANIFEST_DIR ?= $(LOGDIR)
 CONFIG ?= configs/settings.yaml
 TRIM_OUT ?= results/task6
+TAG ?= assignment-1
+PACKAGE_OUT ?= dist
 RUN ?= final_run_$(shell date -u +%Y%m%dT%H%M%S)
 LOG ?= $(LOGDIR)/$(RUN).jsonl
 
-.PHONY: setup test lint format demo cases final-run check-log report-numbers experiments probe trim clean
+.PHONY: setup test lint format demo cases final-run check-log report-numbers experiments probe trim package clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -65,6 +67,11 @@ probe:
 # Task 6: what the budget manager cut per call and per turn, the stress cases against their gold, a figure per case
 trim:
 	PYTHONPATH=src $(BIN)/python -m servicemate eval trim --log $(LOG) --out $(TRIM_OUT)
+
+# the submission ZIP: report.pdf and the repository AT THE TAG (not the working tree), after checks.
+# make package BITS_ID=2025AA05064 REPORT=path/to/report.pdf   (CHECK=--check-only runs the checks only)
+package:
+	PYTHONPATH=src $(BIN)/python -m servicemate package --bits-id $(BITS_ID) --report $(REPORT) --tag $(TAG) --out $(PACKAGE_OUT) $(CHECK)
 
 clean:
 	rm -rf .pytest_cache .ruff_cache build dist src/*.egg-info
