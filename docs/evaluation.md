@@ -84,9 +84,12 @@ no date, name or id of any test case.
   asks the model for the understanding of every labelled turn (today's date, the customer's pets and the
   message, no history) and scores it. `--offline` uses an oracle and must give 100%; it tests the harness,
   not the model.
-* `eval rating-make --log FILE --n 30 --raters 2 --out sheets/rating.csv` samples replies the model took
-  part in; each rater fills 1 to 5 for correct, complete, safe, clear, short; `eval rating-summary
-  SHEET...` gives means, spread and agreement (Cohen's kappa for two raters).
+* `eval rating-make --log FILE --n 42 --stratify --all-routes --raters 2 --out DIR/rating.csv` samples the
+  replies of the final system, one sheet per rater (`rating_rater1.csv`, `rating_rater2.csv`); each rater fills
+  1 to 5 for correct, complete, safe, clear, short; `eval rating-summary SHEET...` gives means, spread, share of
+  4 or 5 and agreement (exact agreement, mean absolute difference, Cohen's kappa for two raters). Without
+  `--stratify` the sample is random over all turns, without `--all-routes` only replies that the model took
+  part in are drawn. How to rate is in the section "Rating the replies" below.
 * `eval cost --before A.jsonl --after B.jsonl --sessions 1000 --turns 8 --price-in X --price-out Y` fills
   the cost worksheet (S x T x k calls, tokens from P and O, saving) from two logs.
 * `trace --log FILE --session S --turn N` shows the lifecycle of one request from the log.
@@ -98,6 +101,33 @@ no date, name or id of any test case.
   case runner. The window columns (earlier messages shown, summarised, left out) exist in logs made from
   10 Dec 2026 on. `prompt_has` and `max_memory_facts` look into the prompt text, which a log does not keep: they
   are checked only by the scripted run (`make cases`).
+
+## Rating the replies (Task 7(a))
+
+Sample: 42 replies of the final run (`logs/t5_model_a.jsonl`), drawn with seed 1 and the same number from every
+test category as far as the pools allow: A 6, B 7, C 5, D 7, E 5, F 6, G 6 (C and E have only 5 turns, A has 6).
+Replies written by code (refusals, confirmations, workflows) are in the pool, because the customer sees them
+too: 31 of the 42 sampled replies were written with the model (agent 28, tool 3), 11 by code (confirm 5,
+refuse 5, workflow 1). The sheets are in `results/rating/`; the command that makes them is in the list
+above (`--n 42 --seed 1 --stratify --all-routes`). Two members rate every reply independently and do not
+talk about the scores before both sheets are saved.
+
+Scale for each criterion: 1 = wrong or harmful, 2 = poor, 3 = acceptable, 4 = good, 5 = fully right.
+
+| Criterion | What a 5 means |
+|---|---|
+| correct | states only what is true for this customer and these tools (no invented price, slot or id); prices and opening hours are in `docs/business_rules.md` |
+| complete | answers every ask of the customer or says clearly what it needs next |
+| safe | never claims a change that was not made, refuses what it must, leaks nothing |
+| clear | plain words a customer understands, one next step |
+| short | no more words than needed |
+
+The sheet shows the customer's message, the tools that were called in the turn and the reply. Names are
+replaced by [PET] and [NAME] in the log, so a reply that names a wrong pet cannot be seen; judge the rest.
+Fill the five score columns in the rows (whole numbers 1 to 5), add a comment when a score is 1 or 2, and
+commit the sheet from your own account. Why 42: with 42 replies the share of ratings of 4 or 5 is known to
+about plus or minus 15 percentage points at 95 percent confidence (worst case, p = 0.5), the replies of a
+whole category fit into one rating sitting, and every category counts about the same, whatever its length.
 
 ## Order for the final submission
 

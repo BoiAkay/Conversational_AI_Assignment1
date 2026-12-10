@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -146,7 +147,13 @@ def run_trim(args: Any) -> int:
 
 
 def run_rating_make(args: Any) -> int:
-    rows = sample_replies(read_records(args.log), args.n, args.seed)
+    rows = sample_replies(
+        read_records(args.log),
+        args.n,
+        args.seed,
+        None if args.all_routes else ("agent", "tool"),
+        by_category=args.stratify,
+    )
     if not rows:
         print("servicemate: the log has no turn that the model took part in", file=sys.stderr)
         return 1
@@ -155,7 +162,9 @@ def run_rating_make(args: Any) -> int:
     for rater in range(1, args.raters + 1):
         path = out.with_name(f"{out.stem}_rater{rater}{out.suffix}") if args.raters > 1 else out
         written.append(write_sheet(rows, path, rater=f"rater{rater}"))
+    shares = Counter(str(r["case"])[:1] for r in rows)
     print(f"{len(rows)} replies sampled (seed {args.seed}); scale: {SCALE}")
+    print("per category: " + ", ".join(f"{name} {shares[name]}" for name in sorted(shares)))
     for criterion in CRITERIA:
         print(f"  {criterion}: {CRITERIA_TEXT[criterion]}")
     for path in written:

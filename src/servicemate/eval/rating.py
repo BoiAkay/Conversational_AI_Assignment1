@@ -36,6 +36,7 @@ SHEET_COLUMNS = [
     "turn",
     "route",
     "user_text",
+    "tools",
     "reply",
     "rater",
     *CRITERIA,
@@ -112,24 +113,57 @@ def cost_table(
 
 
 # -- rating ---------------------------------------------------------------------------------------
+def _shares(total: int, sizes: Mapping[str, int]) -> dict[str, int]:
+    """Replies per stratum: the same number for each, a small stratum gives all it has, the rest goes on."""
+    share = {name: 0 for name in sizes}
+    left = min(total, sum(sizes.values()))
+    while left > 0:
+        open_ = sorted((n for n in sizes if share[n] < sizes[n]), key=lambda n: (share[n], n))
+        if not open_:
+            break
+        share[open_[0]] += 1
+        left -= 1
+    return share
+
+
 def sample_replies(
     records: Sequence[Mapping[str, Any]],
     n: int,
     seed: int,
-    routes: Sequence[str] = ("agent", "tool"),
+    routes: Sequence[str] | None = ("agent", "tool"),
+    *,
+    by_category: bool = False,
 ) -> list[dict[str, Any]]:
-    """Up to n replies of turns on the given routes, drawn at random with this seed, in log order."""
+    """Up to n replies, drawn at random with this seed, in log order.
+
+    routes limits the turns (None = every route, also the replies written by code: refusals, workflows,
+    confirmations). by_category gives each test category the same number of replies.
+    """
     asked: dict[tuple[Any, Any, Any], Mapping[str, Any]] = {}
+    ran: dict[tuple[Any, Any, Any], Sequence[str]] = {}
     for record in records:
+        key = (record.get("run_id"), record.get("session_id"), record.get("turn_id"))
         if record.get("event_type") == "route_decision":
-            asked[(record.get("run_id"), record.get("session_id"), record.get("turn_id"))] = record
+            asked[key] = record
+        elif record.get("event_type") == "eval_turn":
+            ran[key] = record.get("tools") or []
     pool = []
     for record in records:
-        if record.get("event_type") != "turn_end" or record.get("route") not in routes:
+        if record.get("event_type") != "turn_end":
+            continue
+        if routes is not None and record.get("route") not in routes:
             continue
         key = (record.get("run_id"), record.get("session_id"), record.get("turn_id"))
         pool.append((key, record, asked.get(key, {})))
-    chosen = sorted(random.Random(seed).sample(range(len(pool)), min(n, len(pool))))
+    if by_category:
+        groups: dict[str, list[int]] = {}
+        for index, (key, _, _) in enumerate(pool):
+            groups.setdefault(str(key[0]).split("/")[0][:1], []).append(index)
+        share = _shares(n, {name: len(members) for name, members in groups.items()})
+        rng = random.Random(seed)
+        chosen = sorted(i for name in sorted(groups) for i in rng.sample(groups[name], share[name]))
+    else:
+        chosen = sorted(random.Random(seed).sample(range(len(pool)), min(n, len(pool))))
     rows = []
     for number, index in enumerate(chosen, start=1):
         key, end, route = pool[index]
@@ -141,6 +175,7 @@ def sample_replies(
                 "turn": key[2],
                 "route": end.get("route"),
                 "user_text": route.get("user_text", ""),
+                "tools": ", ".join(ran.get(key, [])),
                 "reply": end.get("reply", ""),
             }
         )

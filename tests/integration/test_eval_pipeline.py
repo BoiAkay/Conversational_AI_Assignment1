@@ -247,6 +247,50 @@ def test_the_rating_sheet_samples_model_replies_and_the_summary_reads_two_raters
     assert main(["eval", "rating-summary", str(bad)]) == 2
 
 
+def test_a_stratified_sample_has_the_same_number_of_replies_from_every_category(log):
+    records = read_records(log)
+    rows = sample_replies(records, 21, 1, None, by_category=True)
+    letters = [str(r["case"])[:1] for r in rows]
+    assert sorted(set(letters)) == list("ABCDEFG") and {letters.count(x) for x in set(letters)} == {
+        3
+    }
+    assert {r["route"] for r in rows} - {"agent", "tool"}  # code-written replies are in the pool
+    assert [r["item"] for r in rows] == list(range(1, 22))
+    assert rows == sample_replies(records, 21, 1, None, by_category=True)  # same seed, same sample
+    assert rows != sample_replies(records, 21, 2, None, by_category=True)
+    only_model = sample_replies(
+        records, 21, 1, by_category=True
+    )  # default routes: the model took part
+    assert {r["route"] for r in only_model} <= {"agent", "tool"}
+    assert "C" not in {str(r["case"])[:1] for r in only_model}  # category C is all refusals by code
+    assert any(r["tools"] for r in rows) and all(isinstance(r["tools"], str) for r in rows)
+
+
+def test_the_shares_of_a_stratified_sample_follow_the_pool_sizes():
+    from servicemate.eval.rating import _shares
+
+    assert _shares(6, {"A": 10, "B": 10, "C": 10}) == {"A": 2, "B": 2, "C": 2}
+    assert _shares(7, {"A": 10, "B": 10, "C": 10}) == {"A": 3, "B": 2, "C": 2}
+    assert _shares(9, {"A": 1, "B": 10, "C": 10}) == {
+        "A": 1,
+        "B": 4,
+        "C": 4,
+    }  # a small stratum gives all
+    assert _shares(50, {"A": 2, "B": 3}) == {"A": 2, "B": 3}  # never more than the pool
+    assert _shares(0, {"A": 2}) == {"A": 0}
+
+
+def test_the_command_makes_a_stratified_sheet_with_the_tools_column(log, tmp_path, capsys):
+    sheet = tmp_path / "rating.csv"
+    args = ["eval", "rating-make", "--log", str(log), "--n", "14", "--stratify", "--all-routes"]
+    assert main([*args, "--raters", "1", "--out", str(sheet)]) == 0
+    out = capsys.readouterr().out
+    assert "14 replies sampled" in out and "per category: A 2, B 2, C 2, D 2, E 2, F 2, G 2" in out
+    with open(sheet, newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 14 and "tools" in rows[0] and rows[0]["rater"] == "rater1"
+
+
 def test_the_rating_helpers_check_scores_and_compute_agreement(tmp_path):
     rows = [
         {

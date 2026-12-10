@@ -178,6 +178,16 @@ def _parser() -> argparse.ArgumentParser:
     ev.add_argument("--n", type=int, default=40, help="rating-make: replies to sample")
     ev.add_argument("--seed", type=int, default=1, help="rating-make: random seed")
     ev.add_argument("--raters", type=int, default=2, help="rating-make: one sheet per rater")
+    ev.add_argument(
+        "--stratify",
+        action="store_true",
+        help="rating-make: the same number of replies from each test category",
+    )
+    ev.add_argument(
+        "--all-routes",
+        action="store_true",
+        help="rating-make: also the replies written by code (refusals, workflows, confirmations)",
+    )
     ev.add_argument("--before", help="cost: the log before the optimisation")
     ev.add_argument("--after", help="cost: the log after the optimisation")
     ev.add_argument("--sessions", type=float, default=200, help="cost: sessions per day")
