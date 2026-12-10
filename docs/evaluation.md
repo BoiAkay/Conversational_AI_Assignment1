@@ -90,6 +90,14 @@ no date, name or id of any test case.
 * `eval cost --before A.jsonl --after B.jsonl --sessions 1000 --turns 8 --price-in X --price-out Y` fills
   the cost worksheet (S x T x k calls, tokens from P and O, saving) from two logs.
 * `trace --log FILE --session S --turn N` shows the lifecycle of one request from the log.
+* `eval trim --log FILE --out DIR [--category G]` (Task 6, `make trim LOG=FILE`) joins every `llm_call` to its
+  `trim_event` and writes `trim_calls.csv`, `trim_turns.csv`, `trim_summary.md` and a stacked-bar figure per
+  stress case (`trim_G1.svg`, ...). The summary has the headroom to the 2,600-token prompt maximum, the
+  estimate error of the packer against the provider, every cut, and a table of each stress case: the gold
+  (largest prompt, segments that must be cut, no cut) next to what the log says, checked with the rules of the
+  case runner. The window columns (earlier messages shown, summarised, left out) exist in logs made from
+  10 Dec 2026 on. `prompt_has` and `max_memory_facts` look into the prompt text, which a log does not keep: they
+  are checked only by the scripted run (`make cases`).
 
 ## Order for the final submission
 

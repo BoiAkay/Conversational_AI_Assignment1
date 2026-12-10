@@ -144,6 +144,10 @@ class AgentBase:
             limit=packed.limit,
             segments=packed.segment_tokens,
             actions=packed.trim_actions,
+            # the window of the short-term strategy: earlier messages, shown as they were, covered by the summary
+            history_messages=len(req.state.history),
+            verbatim_messages=len(req.recent_turns),
+            summarised_messages=req.state.summarised_messages,
         )
         return packed
 

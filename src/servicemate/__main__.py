@@ -36,6 +36,7 @@ from servicemate.evalcli import (
     run_rating_make,
     run_rating_summary,
     run_report,
+    run_trim,
 )
 from servicemate.experiments import EXPERIMENTS, run_experiment
 from servicemate.llm.tokens import make_counter
@@ -153,17 +154,27 @@ def _parser() -> argparse.ArgumentParser:
 
     ev = commands.add_parser(
         "eval",
-        help="report | rating-make | rating-summary | probe | cost: numbers from logs and the probe",
+        help="report | trim | rating-make | rating-summary | probe | cost: numbers from logs and the probe",
     )
-    ev.add_argument("action", choices=("report", "rating-make", "rating-summary", "probe", "cost"))
+    ev.add_argument(
+        "action", choices=("report", "trim", "rating-make", "rating-summary", "probe", "cost")
+    )
     ev.add_argument("sheets", nargs="*", help="rating-summary: the filled rating sheets")
     ev.add_argument("--config", default=DEFAULT_CONFIG)
     ev.add_argument("--env-file", default=".env", help="KEY=VALUE file; variables already set win")
     ev.add_argument(
-        "--log", action="append", default=[], help="report, rating-make: a log (report: repeat)"
+        "--log",
+        action="append",
+        default=[],
+        help="report, rating-make, trim: a log (report: repeat)",
     )
     ev.add_argument("--name", action="append", default=[], help="report: a column name per --log")
-    ev.add_argument("--out", help="report: a folder; rating-make: the sheet file")
+    ev.add_argument("--out", help="report, trim: a folder; rating-make: the sheet file")
+    ev.add_argument(
+        "--category",
+        default="G",
+        help="trim: the category of the stress cases to check against their gold ('' = none)",
+    )
     ev.add_argument("--n", type=int, default=40, help="rating-make: replies to sample")
     ev.add_argument("--seed", type=int, default=1, help="rating-make: random seed")
     ev.add_argument("--raters", type=int, default=2, help="rating-make: one sheet per rater")
@@ -391,6 +402,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             settings = load_settings(args.config)
             if args.action == "report":
                 return run_report(args)
+            if args.action == "trim":
+                return run_trim(args)
             if args.action == "rating-make":
                 if len(args.log) != 1 or not args.out:
                     print("servicemate: rating-make needs one --log and --out", file=sys.stderr)

@@ -21,6 +21,13 @@ from servicemate.eval.rating import (
     write_sheet,
 )
 from servicemate.eval.report import Report, compare, compute_report, to_markdown, write_csv
+from servicemate.eval.trims import (
+    call_rows,
+    markdown_table,
+    stress_checks,
+    summary_lines,
+    write_trim_files,
+)
 from servicemate.eval.understanding import (
     ProbeResult,
     ProbeTurn,
@@ -109,6 +116,32 @@ def run_report(args: Any) -> int:
         print(
             f"\nwritten to {args.out} (metrics.csv, by_category.csv, segments.csv, recovery.csv, report_numbers.md)"
         )
+    return 0
+
+
+def run_trim(args: Any) -> int:
+    """Task 6: what the budget manager cut per call and per turn, and the stress cases against their gold."""
+    if len(args.log) != 1 or not args.out:
+        print("servicemate: trim needs one --log and --out", file=sys.stderr)
+        return 2
+    calls = call_rows(read_records(args.log[0]))
+    if not calls:
+        print("servicemate: the log has no model call", file=sys.stderr)
+        return 1
+    cases = load_cases(args.dir, category=args.category) if args.category else []
+    written = write_trim_files(calls, cases, args.out)
+    print(f"Budget cuts from {args.log[0]}", "", sep="\n")
+    for line in summary_lines(calls):
+        print(f"- {line}")
+    checks = stress_checks(cases, calls)
+    if checks:
+        print()
+        for line in markdown_table(
+            ["case", "expected", "actual", "result"],
+            [[c.case, c.expected, c.actual, c.result] for c in checks],
+        ):
+            print(line)
+    print(f"\nwritten to {args.out}: {', '.join(p.name for p in written)}")
     return 0
 
 

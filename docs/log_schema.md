@@ -40,7 +40,7 @@ The raw customer id is never written. `customer_hash` is the first 12 hex charac
 | `run_end` | `batch`; also passed and total, or turns |
 | `route_decision` | `route`, `intent`, `reason` (also `handler`, `answer`, `user_text`) |
 | `llm_call` | `purpose`, `model_id`, `prompt_tokens_api`, `completion_tokens`, `latency_ms`, `cost_usd`, `within_cap` (also `text`, `finish_reason`, `attempts`, `usage_reported`) |
-| `trim_event` | `purpose`, `prompt_tokens_est`, `limit`, `segments`, `actions` |
+| `trim_event` | `purpose`, `prompt_tokens_est`, `limit`, `segments`, `actions` (also `history_messages`, `verbatim_messages`, `summarised_messages`: the window of the short-term strategy, so the messages that left it are `history_messages` minus the other two; logs made before 10 Dec 2026 do not have them) |
 | `tool_call` | `tool_name`, `tool_status`, `kind`, `source` (also `tool_args`, `error_code`) |
 | `state_change` | `from_mode`, `to_mode`, `reason` |
 | `memory_op` | `op` (ids and keys, never values) |
