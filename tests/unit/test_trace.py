@@ -128,6 +128,20 @@ def test_the_baseline_plan_and_reply_calls_are_described():
     assert rows[-1].prompt_tokens == 800 and rows[-1].completion_tokens == 60
 
 
+def test_a_case_filter_separates_cases_that_reuse_the_session_id(tmp_path, capsys):
+    one = [{**e, "run_id": "F1/S1"} for e in booking_events()]
+    other = [{**e, "run_id": "D2/S1"} for e in booking_events()[:6]]
+    path = tmp_path / "many.jsonl"
+    path.write_text("\n".join(json.dumps(e) for e in [*other, *one]) + "\n", encoding="utf-8")
+    assert (
+        main(["trace", "--log", str(path), "--case", "F1", "--session", "S1", "--turn", "1"]) == 0
+    )
+    out = capsys.readouterr().out
+    assert "Lifecycle of case F1, session S1, turn 1" in out and "| total | 3 model calls |" in out
+    assert main(["trace", "--log", str(path), "--case", "D9"]) == 1  # a case that is not in the log
+    assert "no events for session ''" in capsys.readouterr().err
+
+
 def test_the_command_line_prints_the_table_or_explains_the_problem(tmp_path, capsys):
     path = tmp_path / "run.jsonl"
     path.write_text("\n".join(json.dumps(e) for e in booking_events()) + "\n", encoding="utf-8")

@@ -222,6 +222,7 @@ def _parser() -> argparse.ArgumentParser:
 
     trace = commands.add_parser("trace", help="lifecycle of one request from a JSON-lines log")
     trace.add_argument("--log", required=True, help="JSON-lines log file")
+    trace.add_argument("--case", help="test case id of a log of many cases, for example F1")
     trace.add_argument("--session", help="session id (default: the turn with the most model calls)")
     trace.add_argument("--turn", type=int, help="turn number within the session")
     return parser
@@ -329,6 +330,8 @@ def _cases(args: argparse.Namespace) -> int:
 
 def _trace(args: argparse.Namespace) -> int:
     events = read_jsonl(args.log)
+    if args.case:  # a log of many cases reuses the session ids: keep the events of one case
+        events = [e for e in events if str(e.get("run_id", "")).split("/")[0] == args.case]
     picked = pick_turn(events)
     session = args.session or (picked[0] if picked else "")
     turn = args.turn or (picked[1] if picked else 0)
@@ -339,7 +342,8 @@ def _trace(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    print(f"Lifecycle of session {session}, turn {turn}\n")
+    where = f"case {args.case}, " if args.case else ""
+    print(f"Lifecycle of {where}session {session}, turn {turn}\n")
     for line in to_markdown(rows):
         print(line)
     return 0
